@@ -956,100 +956,6 @@ enum CallCommand {
     Stop(String),
 }
 
-enum AecMsg {
-    Render(Vec<u8>),
-    Capture(Vec<u8>, std::sync::mpsc::SyncSender<Vec<u8>>),
-}
-
-struct AecWorker {
-    tx: std::sync::mpsc::SyncSender<AecMsg>,
-}
-
-impl AecWorker {
-    fn spawn(sample_rate: u32, initial_delay_ms: i32) -> Self {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<AecMsg>(128);
-        std::thread::spawn(move || {
-            let fmt = aec3::nodes::audio::AudioFormat::ten_ms(sample_rate, 1);
-            let frame_samples = fmt.sample_count();
-            let mut pipe = match aec3::pipelines::linear::builder(fmt, fmt)
-                .initial_delay_ms(initial_delay_ms)
-                .build()
-            {
-                Ok(p) => {
-                    info!(sample_rate, initial_delay_ms, "WebRTC AEC3 worker thread ready");
-                    p
-                }
-                Err(err) => {
-                    warn!(%err, "WebRTC AEC3 init failed; worker passing audio through");
-                    for msg in rx {
-                        if let AecMsg::Capture(pcm, reply) = msg {
-                            let _ = reply.send(pcm);
-                        }
-                    }
-                    return;
-                }
-            };
-            let mut render_f32 = Vec::<f32>::with_capacity(frame_samples * 2);
-            let mut capture_f32 = Vec::<f32>::with_capacity(frame_samples * 2);
-            let mut out_f32 = vec![0.0f32; frame_samples];
-            let mut cleaned = Vec::<u8>::with_capacity(frame_samples * 4);
-            for msg in rx {
-                match msg {
-                    AecMsg::Render(pcm) => {
-                        pcm16le_to_f32_into(&pcm, &mut render_f32);
-                        for ten_ms in render_f32.chunks_exact(frame_samples) {
-                            let _ = pipe.handle_render_frame(ten_ms);
-                        }
-                    }
-                    AecMsg::Capture(pcm, reply) => {
-                        pcm16le_to_f32_into(&pcm, &mut capture_f32);
-                        cleaned.clear();
-                        for ten_ms in capture_f32.chunks_exact(frame_samples) {
-                            match pipe.process_capture_frame(ten_ms, &mut out_f32) {
-                                Ok(true) => f32_to_pcm16le_extend(&out_f32, &mut cleaned),
-                                _ => f32_to_pcm16le_extend(ten_ms, &mut cleaned),
-                            }
-                        }
-                        let out = if cleaned.len() == pcm.len() { cleaned.clone() } else { pcm };
-                        let _ = reply.send(out);
-                    }
-                }
-            }
-        });
-        Self { tx }
-    }
-
-    fn send_render(&self, pcm: &[u8]) {
-        let _ = self.tx.try_send(AecMsg::Render(pcm.to_vec()));
-    }
-
-    fn process_capture(&self, pcm: Vec<u8>) -> Vec<u8> {
-        let (rtx, rrx) = std::sync::mpsc::sync_channel(1);
-        if self.tx.try_send(AecMsg::Capture(pcm.clone(), rtx)).is_ok() {
-            rrx.recv_timeout(Duration::from_millis(15)).unwrap_or(pcm)
-        } else {
-            pcm
-        }
-    }
-}
-
-fn pcm16le_to_f32_into(pcm: &[u8], out: &mut Vec<f32>) {
-    out.clear();
-    out.reserve(pcm.len() / 2);
-    for c in pcm.chunks_exact(2) {
-        let s = i16::from_le_bytes([c[0], c[1]]);
-        out.push(s as f32 / 32768.0);
-    }
-}
-
-fn f32_to_pcm16le_extend(samples: &[f32], out: &mut Vec<u8>) {
-    out.reserve(samples.len() * 2);
-    for &s in samples {
-        let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-}
-
 struct ActiveCall {
     cmd_tx: mpsc::Sender<CallCommand>,
     task: JoinHandle<()>,
@@ -1547,6 +1453,11 @@ impl VoiceBackend for MuseGadgetBackend {
                 let mut speaking = false;
                 let mut last_loud: Option<Instant> = None;
                 let mut input_held = false;
+                // No-AGC2 Smart Voice Barge-In on raw 7-mic beamformed audio (900 RMS / 80ms)
+                let mut echo_floor_rms: f64 = 180.0;
+                let mut barge_streak: u8 = 0;
+                let mut barge_preroll: std::collections::VecDeque<Vec<u8>> =
+                    std::collections::VecDeque::with_capacity(5);
                 let mut barge_in_drop_until: Option<Instant> = None;
                 // Brief 150ms uplink mute right on call open so Muse never hears our ready chime
                 // while still letting pre-connect buffered speech flow right through.
@@ -1576,6 +1487,8 @@ impl VoiceBackend for MuseGadgetBackend {
                                     last_loud = Some(now);
                                     if !speaking {
                                         speaking = true;
+                                        barge_streak = 0;
+                                        barge_preroll.clear();
                                         // Smooth 5ms (80-sample) fade-in on reply start to prevent speaker click
                                         for (idx, chunk) in frame.chunks_exact_mut(2).take(80).enumerate() {
                                             let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f32;
@@ -1642,12 +1555,50 @@ impl VoiceBackend for MuseGadgetBackend {
                                         continue;
                                     }
                                     if half_duplex && speaking {
-                                        // Clean half-duplex while Q speaks (zero self-echo cutouts!).
-                                        // User interrupts anytime by saying "Hello Q" (Always-On Wake-Word
-                                        // Barge-In on the Dot) or tapping Action.
-                                        continue;
+                                        // No-AGC2 Smart Voice Barge-In (900 RMS / 80ms = 4 frames) on the Dot's
+                                        // clean 7-mic beamformed audio (echo stays ~92-300 RMS, no AGC2 boost).
+                                        let uplink_rms = compute_pcm16_rms(&pcm16);
+                                        let barge_thresh = (echo_floor_rms * 2.4).max(900.0);
+                                        if uplink_rms >= barge_thresh {
+                                            barge_streak = barge_streak.saturating_add(1);
+                                            if barge_preroll.len() >= 5 {
+                                                barge_preroll.pop_front();
+                                            }
+                                            barge_preroll.push_back(pcm16);
+                                            if barge_streak >= 4 {
+                                                let flushed_frames = downlink_queue.len();
+                                                downlink_queue.clear();
+                                                downlink_16k_buf.clear();
+                                                speaking = false;
+                                                barge_streak = 0;
+                                                barge_in_drop_until = Some(Instant::now() + Duration::from_millis(1500));
+                                                info!(
+                                                    uplink_rms = %format!("{:.0}", uplink_rms),
+                                                    echo_floor = %format!("{:.0}", echo_floor_rms),
+                                                    flushed_frames,
+                                                    "Smart voice barge-in triggered; stopped Q and opened uplink"
+                                                );
+                                                if let Some(tx) = &events_tx {
+                                                    let _ = tx.send(BackendEvent::State {
+                                                        state: SessionState::Listening,
+                                                        reason: Some("smart_barge_in".to_string()),
+                                                    }).await;
+                                                }
+                                                while let Some(pre) = barge_preroll.pop_front() {
+                                                    uplink_16k_buf.extend_from_slice(&pre);
+                                                }
+                                            } else {
+                                                continue;
+                                            }
+                                        } else {
+                                            echo_floor_rms = (echo_floor_rms * 0.92 + uplink_rms * 0.08).clamp(80.0, 500.0);
+                                            barge_streak = 0;
+                                            barge_preroll.clear();
+                                            continue;
+                                        }
+                                    } else {
+                                        uplink_16k_buf.extend_from_slice(&pcm16);
                                     }
-                                    uplink_16k_buf.extend_from_slice(&pcm16);
                                     let needed = UPLINK_16K_FRAME_SAMPLES * 2;
                                     while uplink_16k_buf.len() >= needed {
                                         let chunk16: Vec<u8> = uplink_16k_buf.drain(..needed).collect();
@@ -1691,6 +1642,8 @@ impl VoiceBackend for MuseGadgetBackend {
                                     downlink_queue.clear();
                                     downlink_16k_buf.clear();
                                     speaking = false;
+                                    barge_streak = 0;
+                                    barge_preroll.clear();
                                     barge_in_drop_until = Some(Instant::now() + Duration::from_millis(1500));
                                     info!(flushed_frames, "Wake-word barge-in received; stopped Q immediately and opened uplink");
                                     if let Some(tx) = &events_tx {
