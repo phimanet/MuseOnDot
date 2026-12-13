@@ -300,7 +300,7 @@ def parse_bridge_settings() -> dict:
         return int(m.group(1)) if m else default
 
     return {
-        "half_duplex": get_bool("half_duplex", True),
+        "half_duplex": get_bool("half_duplex", False),
         "idle_timeout_sec": get_int("idle_timeout_sec", 90),
     }
 
@@ -1764,7 +1764,7 @@ class BridgeWebHandler(BaseHTTPRequestHandler):
             body = self._read_json()
             if body is None:
                 return
-            half_duplex = bool(body.get("half_duplex", True))
+            half_duplex = bool(body.get("half_duplex", False))
             try:
                 idle_sec = max(15, min(600, int(body.get("idle_timeout_sec", 90))))
             except (TypeError, ValueError):

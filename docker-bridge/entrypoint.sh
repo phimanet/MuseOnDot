@@ -43,7 +43,7 @@ vm_id = ""
 thread_id = ""
 app_id = "hatch-web"
 sdk_token_env = "MUSEGADGET_SDK_TOKEN"
-half_duplex = true
+half_duplex = false
 speaking_rms_threshold = 220.0
 speaking_hold_ms = 250
 EOF
