@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+
+name="biscuit-q-web"
+description="Mobile-friendly Web Setup GUI for Q / dotdot on Echo Dot (port 8090)"
+command="/usr/bin/python3"
+command_args="/usr/local/bin/biscuit-q-web.py"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/tmp/biscuit-q-web.log"
+error_log="/tmp/biscuit-q-web.log"
+
+depend() {
+    need localmount
+    after biscuit-audio biscuit-pipewire dotdot-satellite
+}

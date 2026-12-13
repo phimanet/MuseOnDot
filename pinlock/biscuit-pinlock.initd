@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+
+name="biscuit-pinlock"
+description="Silent button-combo power-up lock for Echo Dot (Mic,+,+,- unlock; Mic,-,- lock)"
+command="/usr/bin/python3"
+command_args="/usr/local/bin/biscuit-pinlock.py"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/tmp/biscuit-pinlock.log"
+error_log="/tmp/biscuit-pinlock.log"
+
+depend() {
+    need localmount
+    after biscuit-audio biscuit-pipewire dotdot-satellite
+}

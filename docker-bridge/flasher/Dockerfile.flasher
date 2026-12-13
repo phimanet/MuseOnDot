@@ -1,0 +1,39 @@
+# Isolated USB Flasher & Echo Dot Auto-Provisioner Sidecar
+# Security: NEVER mounts Muse credentials (sdk_token / pairing.json / identity.json).
+# Talks ONLY to muse-dot-bridge over the private internal Docker network (port 8767).
+FROM python:3.12-slim-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      android-tools-adb \
+      android-tools-fastboot \
+      ca-certificates \
+      curl \
+      openssh-client \
+      sshpass \
+      usbutils \
+      libusb-1.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install uv + pre-cache firebreak CLI for Echo Dot 2nd Gen (biscuit) unlock
+RUN pip install --no-cache-dir uv && \
+    uv tool install firebreak
+
+ENV PATH="/root/.local/bin:${PATH}" \
+    FLASHER_PORT=8767 \
+    FLASHER_CACHE_DIR=/flasher/firmware \
+    FLASHER_BACKUP_DIR=/flasher/backups \
+    FLASHER_ASSETS_DIR=/flasher/assets
+
+WORKDIR /flasher
+
+# Copy Echo Dot provisioning assets (pinlock, dot-web, aarch64 dotdot, Sherpa-ONNX, KWS model)
+COPY pinlock/ /flasher/assets/pinlock/
+COPY dot-web/ /flasher/assets/dot-web/
+COPY dot-assets/ /flasher/assets/dot-assets/
+COPY docker-bridge/flasher/flasher_api.py /flasher/flasher_api.py
+RUN chmod +x /flasher/flasher_api.py
+
+VOLUME ["/flasher/firmware", "/flasher/backups"]
+EXPOSE 8767
+
+CMD ["python3", "/flasher/flasher_api.py"]

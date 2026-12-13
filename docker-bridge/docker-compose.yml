@@ -1,0 +1,56 @@
+services:
+  # 1. Core Voice Bridge & Web GUI (Always On, Non-Root, Hardened, Zero USB Access)
+  muse-dot-bridge:
+    build:
+      context: ..
+      dockerfile: docker-bridge/Dockerfile
+    container_name: muse_dot_bridge
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "8765:8765"   # Echo Dot WebSocket voice bridge
+      - "8766:8766"   # All-in-One Setup, Converter & Security Web GUI
+    environment:
+      - TZ=${TZ:-America/Los_Angeles}
+      - BRIDGE_PUBLIC_HOST=${BRIDGE_PUBLIC_HOST:-}
+      - FLASHER_URL=http://muse-flasher:8767
+      - FLASHER_INTERNAL_SECRET=${FLASHER_INTERNAL_SECRET:-}
+      - TLS_CERT_FILE=${TLS_CERT_FILE:-}
+      - TLS_KEY_FILE=${TLS_KEY_FILE:-}
+    volumes:
+      - ./data:/app/data
+      - ./backups:/app/backups
+      - ./certs:/app/certs:ro
+    networks:
+      - muse-internal
+    healthcheck:
+      test: ["CMD", "curl", "-kfsS", "http://127.0.0.1:8766/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # 2. Isolated Echo Dot Converter & Auto-Provisioner (NEVER mounts Muse tokens!)
+  #    Runs on private internal Docker network only (no host ports exposed).
+  muse-flasher:
+    build:
+      context: ..
+      dockerfile: docker-bridge/flasher/Dockerfile.flasher
+    container_name: muse_dot_flasher
+    restart: unless-stopped
+    environment:
+      - TZ=${TZ:-America/Los_Angeles}
+      - FLASHER_INTERNAL_SECRET=${FLASHER_INTERNAL_SECRET:-}
+    volumes:
+      - ./firmware-cache:/flasher/firmware
+      - ./dot-factory-backups:/flasher/backups
+    networks:
+      - muse-internal
+    # To enable USB flashing on a Linux desk PC (or Proxmox LXC with USB passthrough),
+    # use ./start.sh (auto-detects /dev/bus/usb) or docker-compose.usb.yml.
+
+networks:
+  muse-internal:
+    driver: bridge

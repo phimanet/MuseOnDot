@@ -1,0 +1,7 @@
+# Optional override automatically enabled by ./start.sh when /dev/bus/usb exists
+# (e.g. Linux desk PC / Pro Mini, or Proxmox LXC with USB passthrough).
+services:
+  muse-flasher:
+    privileged: true
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb

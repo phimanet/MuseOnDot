@@ -1,0 +1,12 @@
+#!/sbin/openrc-run
+
+name="biscuit-ip-announce"
+description="Speak Echo Dot IP address on boot when unconfigured"
+command="/usr/local/bin/biscuit-ip-announce.sh"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+
+depend() {
+    need localmount
+    after biscuit-audio biscuit-pipewire net
+}
