@@ -863,7 +863,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="steps">
       <div class="step" id="step1"><div class="badge">1</div><div><strong>Connect Muse</strong><div class="sub">Upload pairing files</div></div></div>
       <div class="step" id="step2"><div class="badge">2</div><div><strong>Link Echo Dot</strong><div class="sub">Paste IP &amp; secret code</div></div></div>
-      <div class="step" id="step3"><div class="badge">3</div><div><strong>Say "Hello Q"</strong><div class="sub">Enjoy hands-free AI</div></div></div>
+      <div class="step" id="step3"><div class="badge">3</div><div><strong>Say "Hello Muse"</strong><div class="sub">Enjoy hands-free AI</div></div></div>
     </div>
 
     <div class="card">

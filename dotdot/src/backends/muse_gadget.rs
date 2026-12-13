@@ -1536,7 +1536,7 @@ impl VoiceBackend for MuseGadgetBackend {
                                 }
                                 // Keep Echo Dot PipeWire + biscuit-dsp hardware codec (hw:0,0)
                                 // continuously awake during active calls with inaudible ±16 LSB
-                                // dither (-66 dBFS) so it never releases the codec and clips Q's
+                                // dither (-66 dBFS) so it never releases the codec and clips Muse's
                                 // first syllable ("Time" -> "ime").
                                 if let Some(tx) = &events_tx {
                                     let _ = tx
@@ -1576,7 +1576,7 @@ impl VoiceBackend for MuseGadgetBackend {
                                                     uplink_rms = %format!("{:.0}", uplink_rms),
                                                     echo_floor = %format!("{:.0}", echo_floor_rms),
                                                     flushed_frames,
-                                                    "Smart voice barge-in triggered; stopped Q and opened uplink"
+                                                    "Smart voice barge-in triggered; stopped Muse and opened uplink"
                                                 );
                                                 if let Some(tx) = &events_tx {
                                                     let _ = tx.send(BackendEvent::State {
@@ -1645,7 +1645,7 @@ impl VoiceBackend for MuseGadgetBackend {
                                     barge_streak = 0;
                                     barge_preroll.clear();
                                     barge_in_drop_until = Some(Instant::now() + Duration::from_millis(1500));
-                                    info!(flushed_frames, "Wake-word barge-in received; stopped Q immediately and opened uplink");
+                                    info!(flushed_frames, "Wake-word barge-in received; stopped Muse immediately and opened uplink");
                                     if let Some(tx) = &events_tx {
                                         let _ = tx.send(BackendEvent::State {
                                             state: SessionState::Listening,
@@ -1742,8 +1742,8 @@ impl VoiceBackend for MuseGadgetBackend {
                                                         .map(|t| Instant::now() < t)
                                                         .unwrap_or(false)
                                                     {
-                                                        // Discard stale in-flight audio from Q's interrupted reply
-                                                        // so Q stays silent while the user finishes interrupting.
+                                                        // Discard stale in-flight audio from Muse's interrupted reply
+                                                        // so Muse stays silent while the user finishes interrupting.
                                                         continue;
                                                     }
                                                     barge_in_drop_until = None;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mobile-friendly on-device Web Setup GUI for Echo Dot 2 (Q / dotdot / biscuit-pinlock).
+"""Mobile-friendly on-device Web Setup GUI for Echo Dot 2 (Muse / dotdot / biscuit-pinlock).
 
 Listens on port 8090, authenticated against the Echo Dot owner account (/etc/shadow via cryptpw).
 """
@@ -461,7 +461,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Q on Echo Dot — Device Setup</title>
+<title>Muse on Echo Dot — Device Setup</title>
 <style>
   :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#f1f5f9; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
   * { box-sizing:border-box; }
@@ -517,7 +517,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <div class="wrap">
   <header>
     <div>
-      <h1>🎙️ Q on Echo Dot</h1>
+      <h1>🎙️ Muse on Echo Dot</h1>
       <div id="subtitle" style="color:var(--muted);font-size:.85rem;">Loading device status…</div>
     </div>
     <div class="actions">
@@ -634,7 +634,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <li><strong>Create a Muse SDK Token:</strong> Open <code>https://gadgets.muse.ai/settings/sdk-tokens</code>, accept the Gadget SDK Terms, and generate a free <code>mgst_...</code> token.</li>
         <li><strong>Pair Your Bridge Host (Once):</strong> On your Linux PC / Proxmox bridge host, run <code>pair_muse.sh</code>, paste the <code>mgst_...</code> token locally, and tap <strong>Add device</strong> in the Muse app to pair <code>MuseGadgetXXXXXX</code>.</li>
         <li><strong>Enter Bridge Details Here:</strong> Go back to the <strong>Setup & Status</strong> tab, enter your Bridge IP (e.g. <code>192.168.1.100</code>) and Port (<code>8765</code>) plus your <code>DOTDOT_TOKEN</code> from the bridge Web GUI, and tap <strong>Save & Apply</strong>.</li>
-        <li><strong>Unlock & Talk:</strong> Press <code>Mic, +, +, −</code> to unlock (red light turns off), then say <strong>"Hello Q"</strong>!</li>
+        <li><strong>Unlock & Talk:</strong> Press <code>Mic, +, +, −</code> to unlock (red light turns off), then say <strong>"Hello Muse"</strong>!</li>
       </ol>
     </div>
 
@@ -658,7 +658,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <h2 style="margin:0 0 8px;color:#fca5a5;">⚠️ Are you sure you want to Factory Reset?</h2>
     <p style="font-size:.92rem;color:var(--muted);margin:0 0 12px;">
       This will erase your <strong>Wi-Fi password, Bridge IP &amp; token, SSH keys, and login account</strong>, reset the wake word to <code>hello muse, hey muse</code>, and reboot into the open <code>biscuit-XXXX</code> setup hotspot.<br><br>
-      <em>postmarketOS, Q satellite, wake word engine, lock combos, and this setup page will stay installed.</em>
+      <em>postmarketOS, Muse satellite, wake word engine, lock combos, and this setup page will stay installed.</em>
     </p>
     <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;">
       <button type="button" onclick="closeResetModal()">Cancel</button>
@@ -701,7 +701,7 @@ function renderStatus(d) {
     <div class="stat"><div class="k">Wi-Fi</div><div class="v">${escapeHtml(d.wifi.ssid || '—')} ${d.wifi.signal ? '(' + escapeHtml(d.wifi.signal) + ')' : ''}</div></div>
     <div class="stat"><div class="k">Security Lock</div><div class="v">${lockPill}</div></div>
     <div class="stat"><div class="k">Bridge Link</div><div class="v">${bridgePill}</div></div>
-    <div class="stat"><div class="k">Q Satellite</div><div class="v">${satPill}</div></div>
+    <div class="stat"><div class="k">Muse Satellite</div><div class="v">${satPill}</div></div>
     <div class="stat"><div class="k">Bridge Token</div><div class="v">${tokPill}</div></div>
   `;
   document.getElementById('bridge_host').value = d.config.bridge_host || '';
@@ -863,7 +863,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
         self.send_response(401)
-        self.send_header("WWW-Authenticate", 'Basic realm="Q on Echo Dot Setup"')
+        self.send_header("WWW-Authenticate", 'Basic realm="Muse on Echo Dot Setup"')
         self._send_security_headers()
         self.end_headers()
         self.wfile.write(b"Authentication required")

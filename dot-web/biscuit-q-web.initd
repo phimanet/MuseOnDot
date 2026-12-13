@@ -1,7 +1,7 @@
 #!/sbin/openrc-run
 
 name="biscuit-q-web"
-description="Mobile-friendly Web Setup GUI for Q / dotdot on Echo Dot (port 8090)"
+description="Mobile-friendly Web Setup GUI for Muse / dotdot on Echo Dot (port 8090)"
 command="/usr/bin/python3"
 command_args="/usr/local/bin/biscuit-q-web.py"
 command_background="yes"

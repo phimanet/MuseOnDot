@@ -1,6 +1,6 @@
 # 🎙️ Muse on Echo Dot (2nd Gen) — All-in-One on Personal Linux PC
 
-Turn an old **Amazon Echo Dot (2nd Generation)** into a private, Amazon-free, full-duplex voice speaker for **Meta Muse ("Q")** — featuring hardware-synced on-Dot echo cancellation, automatic **daily side chats** (each day's conversations are neatly organized in their own `Echo MM-DD-YYYY` side chat in the Muse app), guided 1-line OS conversion, automatic factory backups, 1-line Restore-to-Stock Alexa, and a simple web control center.
+Turn an old **Amazon Echo Dot (2nd Generation)** into a private, Amazon-free, full-duplex voice speaker for **Meta Muse** — featuring hardware-synced on-Dot echo cancellation, automatic **daily side chats** (each day's conversations are neatly organized in their own `Echo MM-DD-YYYY` side chat in the Muse app), guided 1-line OS conversion, automatic factory backups, 1-line Restore-to-Stock Alexa, and a simple web control center.
 
 > **Looking for the Docker Server version?** See [`docker-bridge/README.md`](docker-bridge/README.md) for the **All-in-One Docker Version** (recommended for Proxmox / Docker home servers).
 >

@@ -1092,7 +1092,7 @@ pub fn start_wake_word_worker_with_cooldown(
 
             while !stop_flag.load(Ordering::Acquire) {
                 // Keep wake-word detector active during calls so the user can say
-                // "Hello Q" / "Hello Muse" to barge in at any speaker volume (Amazon Alexa style).
+                // "Hello Muse" to barge in at any speaker volume (Amazon Alexa style).
                 let _ = &is_call_active;
                 let should_pause = is_muted.load(Ordering::Acquire);
                 if should_pause {
