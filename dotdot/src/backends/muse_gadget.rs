@@ -1058,6 +1058,7 @@ struct ActiveCall {
 struct Inner {
     events: Option<mpsc::Sender<BackendEvent>>,
     active: Option<ActiveCall>,
+    cached_vms: Option<(Instant, Vec<MuseVmInfo>)>,
 }
 
 pub struct MuseGadgetBackend {
@@ -1078,6 +1079,7 @@ impl MuseGadgetBackend {
             inner: Arc::new(Mutex::new(Inner {
                 events: None,
                 active: None,
+                cached_vms: None,
             })),
             call_active_flag: Arc::new(AtomicBool::new(false)),
             muted_flag: Arc::new(AtomicBool::new(false)),
@@ -1223,14 +1225,32 @@ impl VoiceBackend for MuseGadgetBackend {
             let (identity, mut pairing) = load_pairing_state(&state_dir)?;
             let sdk_token = load_sdk_token(&self.config, self.dotenv_path.as_deref(), &state_dir);
 
-            let vms = fetch_vms_with_refresh(
-                &self.http,
-                &state_dir,
-                &identity,
-                &mut pairing,
-                sdk_token.as_deref(),
-            )
-            .await?;
+            // Reuse cached Muse VM list for 5 minutes to shave ~400-600ms off initial connect time
+            let cached = {
+                let inner = self.inner.lock().await;
+                inner.cached_vms.as_ref().and_then(|(ts, list)| {
+                    if ts.elapsed() < Duration::from_secs(300) && !list.is_empty() {
+                        Some(list.clone())
+                    } else {
+                        None
+                    }
+                })
+            };
+            let vms = if let Some(list) = cached {
+                list
+            } else {
+                let fetched = fetch_vms_with_refresh(
+                    &self.http,
+                    &state_dir,
+                    &identity,
+                    &mut pairing,
+                    sdk_token.as_deref(),
+                )
+                .await?;
+                let mut inner = self.inner.lock().await;
+                inner.cached_vms = Some((Instant::now(), fetched.clone()));
+                fetched
+            };
 
             let cfg = self.config.backends.muse_gadget_call.clone();
             let vm = select_vm(&vms, &cfg.vm_id, &pairing.preferred_vm_id)?.clone();
@@ -1537,8 +1557,9 @@ impl VoiceBackend for MuseGadgetBackend {
                 let mut barge_preroll: std::collections::VecDeque<Vec<u8>> =
                     std::collections::VecDeque::with_capacity(4);
                 let mut barge_in_drop_until: Option<Instant> = None;
-                // Brief 300ms uplink mute right on call open so Muse never hears our own ready chime
-                let chime_mute_until = Instant::now() + Duration::from_millis(300);
+                // Brief 150ms uplink mute right on call open so Muse never hears our ready chime
+                // while still letting pre-connect buffered speech flow right through.
+                let chime_mute_until = Instant::now() + Duration::from_millis(150);
                 let mut end_reason = "remote_end".to_string();
 
                 let mut ping_ticker = tokio::time::interval(Duration::from_secs(20));
@@ -1634,18 +1655,18 @@ impl VoiceBackend for MuseGadgetBackend {
                                     }
                                     let clean_pcm = aec_worker.process_capture(pcm16);
                                     if half_duplex && speaking {
-                                        // Smart Voice Barge-In on WebRTC AEC3-cleaned audio:
-                                        // AEC3 strips Q's speaker echo, so normal relaxed speech
-                                        // easily crosses 480 RMS for 3 frames (60ms) with zero false cutouts.
+                                        // Conservative loudness barge-in fallback (1600 RMS / 140ms)
+                                        // so Q's speaker NEVER causes false 2-second dropouts over Wi-Fi;
+                                        // Always-On "Hello Q" Wake-Word Barge-In handles instant barge-in at any volume!
                                         let uplink_rms = compute_pcm16_rms(&clean_pcm);
-                                        let barge_thresh = (echo_floor_rms * 2.2).max(480.0);
+                                        let barge_thresh = (echo_floor_rms * 3.0).max(1600.0);
                                         if uplink_rms >= barge_thresh {
                                             barge_streak = barge_streak.saturating_add(1);
-                                            if barge_preroll.len() >= 4 {
+                                            if barge_preroll.len() >= 8 {
                                                 barge_preroll.pop_front();
                                             }
                                             barge_preroll.push_back(clean_pcm);
-                                            if barge_streak >= 3 {
+                                            if barge_streak >= 7 {
                                                 let flushed_frames = downlink_queue.len();
                                                 downlink_queue.clear();
                                                 downlink_16k_buf.clear();

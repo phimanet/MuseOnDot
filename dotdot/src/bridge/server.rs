@@ -53,6 +53,7 @@ struct CallTracking {
     session_state: SessionState,
     call_started_at: Option<Instant>,
     last_activity_at: Instant,
+    connect_preroll: std::collections::VecDeque<Vec<u8>>,
 }
 
 struct SharedState {
@@ -146,13 +147,22 @@ impl SharedState {
 
         match backend.start_call().await {
             Ok(()) => {
-                let mut tracking = self.tracking.lock().await;
-                tracking.call_active = true;
-                tracking.active_backend = Some(target_kind);
-                tracking.call_started_at = Some(Instant::now());
-                tracking.last_activity_at = Instant::now();
-                if tracking.session_state == SessionState::Connecting {
-                    tracking.session_state = SessionState::Listening;
+                let preroll: Vec<Vec<u8>> = {
+                    let mut tracking = self.tracking.lock().await;
+                    tracking.call_active = true;
+                    tracking.active_backend = Some(target_kind);
+                    tracking.call_started_at = Some(Instant::now());
+                    tracking.last_activity_at = Instant::now();
+                    if tracking.session_state == SessionState::Connecting {
+                        tracking.session_state = SessionState::Listening;
+                    }
+                    tracking.connect_preroll.drain(..).collect()
+                };
+                if !preroll.is_empty() {
+                    info!(frames = preroll.len(), "Flushing pre-connect speech buffer to Muse");
+                    for pcm in preroll {
+                        let _ = backend.send_uplink_pcm(pcm).await;
+                    }
                 }
                 info!(
                     source = source_label,
@@ -180,6 +190,7 @@ impl SharedState {
                     tracking.active_backend = None;
                     tracking.call_started_at = None;
                     tracking.session_state = SessionState::Idle;
+                    tracking.connect_preroll.clear();
                 }
                 self.send_control_to_active(ControlMessage::Error {
                     code: code.to_string(),
@@ -370,6 +381,7 @@ impl BridgeServer {
                 session_state: SessionState::Idle,
                 call_started_at: None,
                 last_activity_at: Instant::now(),
+                connect_preroll: std::collections::VecDeque::with_capacity(150),
             }),
             active_client: Mutex::new(None),
             next_client_id: AtomicU64::new(1),
@@ -661,13 +673,24 @@ async fn handle_connection(
                     if compute_pcm16_rms(&frame.pcm) >= ACTIVITY_RMS_THRESHOLD {
                         shared.touch_activity().await;
                     }
-                    let active_kind = {
-                        let tracking = shared.tracking.lock().await;
-                        tracking.active_backend
+                    let forward = {
+                        let mut tracking = shared.tracking.lock().await;
+                        if tracking.active_backend.is_none()
+                            && tracking.session_state == SessionState::Connecting
+                        {
+                            // Buffer up to 3 seconds (150 x 20ms frames) spoken right after wake word
+                            if tracking.connect_preroll.len() >= 150 {
+                                tracking.connect_preroll.pop_front();
+                            }
+                            tracking.connect_preroll.push_back(frame.pcm);
+                            None
+                        } else {
+                            tracking.active_backend.map(|k| (k, frame.pcm))
+                        }
                     };
-                    if let Some(kind) = active_kind {
+                    if let Some((kind, pcm)) = forward {
                         let backend = shared.backend_for_kind(kind);
-                        if let Err(err) = backend.send_uplink_pcm(frame.pcm).await {
+                        if let Err(err) = backend.send_uplink_pcm(pcm).await {
                             debug!(
                                 client_id,
                                 backend = backend.name(),
