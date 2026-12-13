@@ -1,4 +1,4 @@
-# Muse Echo Dot — All-in-One Converter & Bridge (Docker)
+# 🎙️ Muse on Echo Dot (2nd Gen) — Docker Version
 
 One portable Docker stack that **converts stock Echo Dot 2nd Gen devices** and **runs the 24/7 Meta Muse Voice Bridge**, managed from a single layman-friendly Web GUI (`:8766`).
 
