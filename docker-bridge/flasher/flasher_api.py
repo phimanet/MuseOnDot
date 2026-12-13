@@ -288,7 +288,7 @@ def flash_worker() -> None:
         rc, _ = run_cmd(["adb", "pull", "/sdcard/biscuit-backup", str(dest_bkp)], timeout=300)
         if rc != 0:
             raise RuntimeError("Failed to pull factory backup off Echo Dot")
-        run_cmd(["adb", "shell", "touch", "/sdcard/biscuit-backup/COPIED"], timeout=30, stream=False)
+        run_cmd(["adb", "shell", "touch", f"/sdcard/biscuit-backup/{serial}/COPIED"], timeout=30, stream=False)
         run_cmd(["adb", "shell", "rm", "-f", "/tmp/amazon-biscuit-backup.zip"], timeout=30, stream=False)
         log_line(f"Factory backup saved safely to {dest_bkp}")
 

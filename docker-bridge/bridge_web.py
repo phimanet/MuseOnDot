@@ -568,7 +568,7 @@ adb push "$FW_DIR/amazon-biscuit-backup.zip" /tmp/amazon-biscuit-backup.zip
 adb shell twrp install /tmp/amazon-biscuit-backup.zip
 mkdir -p "$BKP_DIR/$SERIAL"
 adb pull "/sdcard/biscuit-backup/$SERIAL/." "$BKP_DIR/$SERIAL/"
-adb shell touch /sdcard/biscuit-backup/COPIED
+adb shell touch "/sdcard/biscuit-backup/$SERIAL/COPIED"
 adb shell rm -f /tmp/amazon-biscuit-backup.zip
 echo "  ✅ Factory backup saved safely to $BKP_DIR/$SERIAL"
 
