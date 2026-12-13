@@ -384,8 +384,8 @@ enable_action_button = true
 enable_wake_word = true
 wake_word_model = "/var/lib/dotdot/models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
 wake_word_phrase = "{wake_words}"
-wake_word_threshold = 0.20
-wake_word_score = 2.0
+wake_word_threshold = 0.15
+wake_word_score = 2.5
 wake_word_threads = 1
 play_earcons = true
 """
