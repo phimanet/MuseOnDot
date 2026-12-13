@@ -1,6 +1,12 @@
 # 🎙️ Muse on Echo Dot (2nd Gen) — All-in-One on Personal Linux PC
 
-Turn an old **Amazon Echo Dot (2nd Generation)** into a private, Amazon-free voice speaker for **Meta Muse** — with a simple web page to convert your Echo Dot, customize your wake word, and lock/unlock the microphones with the buttons on top.
+Turn an old **Amazon Echo Dot (2nd Generation)** into a private, Amazon-free, full-duplex voice speaker for **Meta Muse ("Q")** — featuring hardware-synced on-Dot echo cancellation, guided 1-line OS conversion, automatic factory backups, 1-line Restore-to-Stock Alexa, and a simple web control center.
+
+> **Looking for the Docker Server version?** See [`docker-bridge/README.md`](docker-bridge/README.md) for the **All-in-One Docker Version** (recommended for Proxmox / Docker home servers).
+>
+> **How traffic flows:** See the visual architecture diagrams in [`docs/`](docs/).
+>
+> **Open to Inspect & Improve:** Everyone is welcome to inspect every line of code, audit the security posture, open issues, fork, and submit pull requests to make this even better!
 
 ---
 
@@ -18,8 +24,8 @@ Turn an old **Amazon Echo Dot (2nd Generation)** into a private, Amazon-free voi
 Open the **Terminal** app on your Linux computer, paste these 3 lines, and press **Enter**:
 
 ```bash
-git clone https://github.com/phimanet/Muse_on_Dot.git
-cd Muse_on_Dot
+git clone https://github.com/phimanet/MuseOnDot.git
+cd MuseOnDot
 ./setup.sh
 ```
 
