@@ -1538,14 +1538,14 @@ impl VoiceBackend for MuseGadgetBackend {
                                         // frames (~60ms), stop Q immediately and pass the user's
                                         // pre-rolled speech straight to Muse.
                                         let uplink_rms = compute_pcm16_rms(&pcm16);
-                                        let barge_thresh = (echo_floor_rms * 2.2).max(650.0);
+                                        let barge_thresh = (echo_floor_rms * 2.5).max(950.0);
                                         if uplink_rms >= barge_thresh {
                                             barge_streak = barge_streak.saturating_add(1);
-                                            if barge_preroll.len() >= 4 {
+                                            if barge_preroll.len() >= 6 {
                                                 barge_preroll.pop_front();
                                             }
                                             barge_preroll.push_back(pcm16);
-                                            if barge_streak >= 2 {
+                                            if barge_streak >= 5 {
                                                 let flushed_frames = downlink_queue.len();
                                                 downlink_queue.clear();
                                                 downlink_16k_buf.clear();
