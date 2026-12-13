@@ -20,8 +20,9 @@ echo ""
 echo "Opening 10-minute Bluetooth LE pairing window (--force to replace previous pairing)..."
 echo "In the Muse mobile app: tap Add device -> choose MuseGadgetXXXXXX -> Confirm -> pick your current network."
 echo ""
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MUSEGADGET_STATE_DIR="$STATE_DIR" \
-  /home/phimane/Documents/GitHub/Muse_on_Dot/musegadget-venv/bin/musegadget pair --force --timeout 600
+  "$SCRIPT_DIR/musegadget-venv/bin/musegadget" pair --force --timeout 600
 
 echo ""
 echo "Restarting dotdot-bridge.service to load the new credentials..."

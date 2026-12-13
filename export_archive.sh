@@ -6,7 +6,7 @@
 set -euo pipefail
 umask 077
 
-ROOT="/home/phimane/Documents/GitHub/Muse_on_Dot"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXPORT_DIR="$ROOT/exports"
 TS="$(date +%Y%m%d_%H%M%S)"
 INCLUDE_SECRETS=0

@@ -1929,12 +1929,10 @@ fn read_live_daily_thread_id() -> Option<String> {
 }
 
 async fn recreate_daily_thread_id() -> Option<String> {
-    let script = std::env::var("DOTDOT_DAILY_SIDECHAT_SCRIPT").unwrap_or_else(|_| {
-        "/home/phimane/Documents/GitHub/Muse_on_Dot/ensure_daily_sidechat.py".to_string()
-    });
-    let python = std::env::var("DOTDOT_DAILY_SIDECHAT_PYTHON").unwrap_or_else(|_| {
-        "/home/phimane/Documents/GitHub/Muse_on_Dot/musegadget-venv/bin/python".to_string()
-    });
+    let script = std::env::var("DOTDOT_DAILY_SIDECHAT_SCRIPT")
+        .unwrap_or_else(|_| "/app/ensure_daily_sidechat.py".to_string());
+    let python = std::env::var("DOTDOT_DAILY_SIDECHAT_PYTHON")
+        .unwrap_or_else(|_| "python3".to_string());
     if !Path::new(&script).exists() || !Path::new(&python).exists() {
         return None;
     }

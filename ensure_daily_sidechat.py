@@ -28,7 +28,7 @@ LOCK_FILE = Path.home() / ".config/dotdot/.daily_sidechat.lock"
 CONFIG_PATH = Path(
     os.environ.get(
         "DOTDOT_CONFIG",
-        "/home/phimane/Documents/GitHub/Muse_on_Dot/dotdot-bridge/config.local.toml",
+        str(Path(__file__).resolve().parent / "dotdot-bridge/config.local.toml"),
     )
 )
 
