@@ -675,12 +675,18 @@ pub async fn fetch_vms_with_refresh(
                     "Muse device token expired and no refresh_token available; pair again".into(),
                 ));
             }
-            info!("Muse device token rejected (401); refreshing via /device_token/refresh");
+            info!("Muse device token rejected (401); refreshing via https://api.muse.ai/device_token/refresh");
+            let fallback_id = identity.device_id();
+            let refresh_device_id = if !pairing.node_id.trim().is_empty() {
+                pairing.node_id.as_str()
+            } else {
+                fallback_id.as_str()
+            };
             let refreshed = refresh_device_token(
                 http,
-                &root,
+                "https://api.muse.ai",
                 &pairing.refresh_token,
-                &identity.device_id(),
+                refresh_device_id,
                 sdk_token,
             )
             .await?;
