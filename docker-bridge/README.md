@@ -1,6 +1,11 @@
 # 🎙️ Muse on Echo Dot (2nd Gen) — Docker Version
 
-One portable Docker stack that **converts stock Echo Dot 2nd Gen devices** and **runs the 24/7 Meta Muse Voice Bridge**, managed from a single layman-friendly Web GUI (`:8766`).
+One portable Docker stack that **converts stock Echo Dot 2nd Gen devices** and **runs the 24/7 Meta Muse Voice Bridge**, managed from a single layman-friendly Web GUI (`:8766`). Each day's conversations are automatically organized in their own daily side chat (`Echo MM-DD-YYYY`) in the Muse app.
+
+## OS Requirements
+- **Docker Bridge Server:** Any **Linux** host running **Docker Engine + Docker Compose v2** (`x86_64` or `arm64`) — e.g., Ubuntu 22.04/24.04+, Debian 12+, Proxmox LXC/VM, Raspberry Pi OS 64-bit, or a Linux NAS.
+- **Echo Dot USB Conversion (One-Time per Dot):** Requires a **Linux** PC with a USB port (either the Docker host itself with `/dev/bus/usb` mounted, **or** any separate Linux desktop/laptop/Ubuntu Live USB using the 1-line converter command shown in Step A of the Bridge Web UI).
+- **Management & Pairing:** Any phone (iOS/Android) or desktop browser (Windows, macOS, Linux) on your local network.
 
 ## Security Architecture (Top to Bottom)
 - **Two Isolated Containers:**

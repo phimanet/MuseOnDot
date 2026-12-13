@@ -10,6 +10,17 @@ Turn an old **Amazon Echo Dot (2nd Generation)** into a private, Amazon-free, fu
 
 ---
 
+## OS Requirements (Both Versions)
+
+| Version | Bridge Host OS | USB Conversion Computer (One-Time Flash) |
+| :--- | :--- | :--- |
+| **All-in-One on Personal Linux PC** *(this guide)* | **Linux** (Ubuntu 22.04/24.04+, Debian 12+, Linux Mint 21+, or Pop!_OS — `x86_64` or `arm64`) with `systemd`, Python 3.10+, and Bluetooth LE for initial Muse pairing. | Same Linux PC (uses a USB 2.0/3.0 port with a micro-USB data cable). |
+| **Docker Version** ([`docker-bridge/README.md`](docker-bridge/README.md)) | **Any Linux Docker host** (Ubuntu/Debian, Proxmox LXC/VM, Raspberry Pi OS 64-bit, or Linux NAS) with Docker Engine + Docker Compose v2 (`x86_64` or `arm64`). | Any **Linux PC** with a USB port — either the Docker host itself (if USB is passed through) **or** any separate Linux desktop/laptop running the 1-line converter command from the Bridge Web GUI. |
+
+> **Note for Windows / macOS users:** You can manage the Web Control Center and pair Muse from any phone, Windows, or Mac browser, but the one-time **USB Echo Dot OS conversion** currently requires a **Linux** computer (native Linux or a live Ubuntu USB stick) for reliable MediaTek BootROM / Fastboot / ADB USB access.
+
+---
+
 ## What You Need
 1. **An Amazon Echo Dot (2nd Generation)** — the flat plastic puck with a **micro-USB plug** and 4 buttons on top (`+`, `−`, `Mic`, `Action`). *(Model `RS03QR` printed on the rubber bottom.)*
 2. **A micro-USB data cable** (one that can transfer files, not a charge-only cable).
