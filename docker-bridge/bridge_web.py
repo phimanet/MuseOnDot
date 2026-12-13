@@ -461,6 +461,134 @@ def build_export_archive(include_secrets: bool = False) -> bytes:
     return buf.getvalue()
 
 
+FLASH_DOT_SH = r"""#!/usr/bin/env bash
+# ==============================================================================
+# Muse on Echo Dot (2nd Gen) — 1-Line Standalone USB OS Converter
+# Run this on ANY Linux PC where your Echo Dot 2nd Gen is plugged in via USB.
+# Zero secrets, zero git clone, zero Docker required on the flashing PC.
+# ==============================================================================
+set -euo pipefail
+
+WORK_DIR="$HOME/MuseDot_Flasher"
+FW_DIR="$WORK_DIR/firmware"
+BKP_DIR="$HOME/EchoDot_Backups"
+mkdir -p "$FW_DIR" "$BKP_DIR"
+
+FIREOS_NAME="update-kindle-biscuit_puffin-NS6574_user_7623_0013121734532.bin"
+FIREOS_URL="https://d1s31zyz7dcc2d.cloudfront.net/2026/8/3/f49aaff7-dd63-4d9c-9e9a-c17498267de5/${FIREOS_NAME}"
+FIREOS_SHA="64ab6d2dd85f8093abdd62c275d229c7e9fdd68e4d46892b48bdbd1d100d46d8"
+PMOS_BASE="https://github.com/liamtw22/pmaports-biscuit/releases/download/v1.0"
+
+echo ""
+echo "=============================================================="
+echo "  ✨ Echo Dot (2nd Gen) — Guided USB OS Converter"
+echo "=============================================================="
+echo ""
+
+# 1. Install udev rules & stop ModemManager (asks sudo once if needed)
+echo "[1/6] Checking USB permissions & tools..."
+if [ ! -f /etc/udev/rules.d/51-echo-dot.rules ]; then
+  echo "  Installing USB rules (may ask for your Linux password)..."
+  sudo tee /etc/udev/rules.d/51-echo-dot.rules >/dev/null <<'UDEV'
+SUBSYSTEM=="usb", ATTR{idVendor}=="1949", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", ATTR{idProduct}=="4ee2", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", ATTR{idProduct}=="d001", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0bb4", ATTR{idProduct}=="0c01", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0e8d", ATTR{idProduct}=="0003", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0e8d", ATTR{idProduct}=="201c", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0e8d", ATTRS{idProduct}=="0003", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+UDEV
+  sudo udevadm control --reload-rules && sudo udevadm trigger || true
+fi
+sudo systemctl stop ModemManager 2>/dev/null || true
+
+if ! command -v adb >/dev/null 2>&1 || ! command -v fastboot >/dev/null 2>&1; then
+  echo "  Installing adb & fastboot..."
+  sudo apt-get update -qq && sudo apt-get install -y -qq android-tools-adb android-tools-fastboot curl
+fi
+if ! command -v uvx >/dev/null 2>&1; then
+  export PATH="$HOME/.local/bin:$PATH"
+  if ! command -v uvx >/dev/null 2>&1; then
+    echo "  Installing uv (for firebreak)..."
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    export PATH="$HOME/.local/bin:$PATH"
+  fi
+fi
+
+# 2. Download & SHA-256 verify firmware
+echo "[2/6] Verifying firmware files (cached in $FW_DIR)..."
+if [ ! -f "$FW_DIR/$FIREOS_NAME" ] || ! echo "$FIREOS_SHA  $FW_DIR/$FIREOS_NAME" | sha256sum -c - >/dev/null 2>&1; then
+  echo "  Downloading Fire OS 6 (build 7623, ~108 MB)..."
+  curl -fL --retry 3 -o "$FW_DIR/$FIREOS_NAME.tmp" "$FIREOS_URL"
+  echo "$FIREOS_SHA  $FW_DIR/$FIREOS_NAME.tmp" | sha256sum -c -
+  mv -f "$FW_DIR/$FIREOS_NAME.tmp" "$FW_DIR/$FIREOS_NAME"
+fi
+for f in SHA256SUMS amazon-biscuit-backup.zip pmos-amazon-biscuit-v1.0.zip; do
+  if [ ! -f "$FW_DIR/$f" ]; then
+    echo "  Downloading $f..."
+    curl -fL --retry 3 -o "$FW_DIR/$f.tmp" "$PMOS_BASE/$f"
+    mv -f "$FW_DIR/$f.tmp" "$FW_DIR/$f"
+  fi
+done
+(cd "$FW_DIR" && sha256sum -c --ignore-missing SHA256SUMS)
+echo "  ✅ All firmware SHA-256 checksums verified!"
+
+# 3. Unlock & enter TWRP via firebreak
+echo ""
+echo "[3/6] READY FOR YOUR ECHO DOT!"
+echo "  👉 1. Unplug the Echo Dot."
+echo "  👉 2. PRESS AND HOLD the Action button (•) on top."
+echo "  👉 3. Plug the micro-USB data cable into this computer."
+echo "  👉 4. Release the Action button when the light ring turns GREEN."
+echo ""
+uvx firebreak@latest twrp --force --verbose
+
+echo "  Waiting for TWRP recovery over USB..."
+adb wait-for-recovery
+sleep 3
+SERIAL="$(adb shell getprop ro.serialno | tr -d '\r\n')"
+echo "  ✅ Connected to Echo Dot in TWRP (Serial: $SERIAL)"
+
+# 4. Flash Fire OS 6 build 7623 to BOTH slots (B and A)
+echo "[4/6] Flashing Fire OS 6 (7623) to Slot B & Slot A (DO NOT UNPLUG)..."
+adb push "$FW_DIR/$FIREOS_NAME" /sdcard/update-7623.zip
+adb shell twrp install /sdcard/update-7623.zip
+adb reboot recovery
+sleep 8
+adb wait-for-recovery
+sleep 3
+adb shell twrp install /sdcard/update-7623.zip
+adb shell rm -f /sdcard/update-7623.zip
+
+# 5. Mandatory Factory Backup
+echo "[5/6] Backing up original factory firmware & earcons to $BKP_DIR/$SERIAL ..."
+adb push "$FW_DIR/amazon-biscuit-backup.zip" /tmp/amazon-biscuit-backup.zip
+adb shell twrp install /tmp/amazon-biscuit-backup.zip
+mkdir -p "$BKP_DIR/$SERIAL"
+adb pull /sdcard/biscuit-backup/. "$BKP_DIR/$SERIAL/"
+adb shell touch /sdcard/biscuit-backup/COPIED
+adb shell rm -f /tmp/amazon-biscuit-backup.zip
+echo "  ✅ Factory backup saved safely to $BKP_DIR/$SERIAL"
+
+# 6. Install postmarketOS v1.0 & Reboot
+echo "[6/6] Installing postmarketOS v1.0 (DO NOT UNPLUG)..."
+adb push "$FW_DIR/pmos-amazon-biscuit-v1.0.zip" /tmp/pmos-amazon-biscuit-v1.0.zip
+adb shell twrp install /tmp/pmos-amazon-biscuit-v1.0.zip
+adb reboot
+
+echo ""
+echo "=============================================================="
+echo "  🎉 OS CONVERSION COMPLETE!"
+echo ""
+echo "  Next Steps:"
+echo "  1. Unplug USB and plug your Echo Dot into wall power."
+echo "  2. On your phone, join the open 'biscuit-XXXX' Wi-Fi network,"
+echo "     set your Dot username/password, and join your home Wi-Fi."
+echo "  3. Return to your Bridge Web GUI and run Step B (🚀 Finish Dot Setup)!"
+echo "=============================================================="
+echo ""
+"""
+
 HTML_PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -654,6 +782,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
             3. Click below and release Action when the light ring turns green.
           </p>
           <button type="button" class="primary" id="btnStartFlash" onclick="startUsbFlash()">⚡ Start USB OS Conversion</button>
+          <div id="remoteFlashBox" style="display:none;margin-top:10px;padding:10px;background:#0a0f1c;border:1px solid var(--border);border-radius:10px;">
+            <div style="font-size:.82rem;color:#fde68a;font-weight:700;margin-bottom:6px;">💻 Plugged into a different Linux PC? Run this 1 line there:</div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <code id="remoteFlashCmd" style="flex:1;font-size:.78rem;word-break:break-all;color:#7dd3fc;"></code>
+              <button type="button" onclick="copyRemoteFlashCmd()" style="padding:6px 10px;font-size:.8rem;">📋 Copy</button>
+            </div>
+            <div class="sub" style="margin-top:6px;">Zero git clone or Docker needed on that PC — once it finishes, come back here for Step B!</div>
+          </div>
         </div>
         <div>
           <label>Step B — Auto-Provision After Wi-Fi Setup</label>
@@ -888,6 +1024,20 @@ async function loadFlasherStatus() {
     const fwPill = u.firmware_cached ? '<span class="pill ok">FIRMWARE CACHED</span>' : '<span class="pill warn">FIRMWARE AUTO-DOWNLOADS ON START</span>';
     box.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">${usbPill} ${fwPill}</div>`;
 
+    const rBox = document.getElementById('remoteFlashBox');
+    const fBtn = document.getElementById('btnStartFlash');
+    if (rBox) {
+      const cmd = `curl -kfsSL ${window.location.origin}/flash-dot.sh | bash`;
+      document.getElementById('remoteFlashCmd').textContent = cmd;
+      if (!u.usb_bus_mounted) {
+        rBox.style.display = 'block';
+        if (fBtn) fBtn.style.display = 'none';
+      } else {
+        rBox.style.display = 'none';
+        if (fBtn) fBtn.style.display = 'inline-block';
+      }
+    }
+
     const j = d.job || {};
     if (j.status && j.status !== 'idle') {
       document.getElementById('flasherJobBox').style.display = 'block';
@@ -907,6 +1057,12 @@ async function loadFlasherStatus() {
   } catch (e) {
     box.innerHTML = '<span class="pill warn">FLASHER UNAVAILABLE</span>';
   }
+}
+async function copyRemoteFlashCmd() {
+  const txt = document.getElementById('remoteFlashCmd').textContent;
+  if (!txt) return;
+  await navigator.clipboard.writeText(txt);
+  toast('1-line flasher command copied!');
 }
 async function startUsbFlash() {
   if (!confirm('Start converting the plugged-in Echo Dot 2 to postmarketOS? Do NOT unplug the Dot once flashing starts.')) return;
@@ -1102,6 +1258,15 @@ class BridgeWebHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/health":
             self._send_json(200, {"ok": True})
+            return
+        if self.path == "/flash-dot.sh":
+            body = FLASH_DOT_SH.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/x-shellscript; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self._headers()
+            self.end_headers()
+            self.wfile.write(body)
             return
         if self.path in ("/", "/index.html"):
             body = HTML_PAGE.encode("utf-8")
