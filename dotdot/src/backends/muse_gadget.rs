@@ -1547,15 +1547,6 @@ impl VoiceBackend for MuseGadgetBackend {
                 let mut speaking = false;
                 let mut last_loud: Option<Instant> = None;
                 let mut input_held = false;
-                // Dedicated WebRTC AEC3 DSP thread (16 kHz mono, 120ms initial acoustic delay).
-                // Automatically stops when dropped at the end of the call.
-                let aec_worker = AecWorker::spawn(ECHO_SAMPLE_RATE, 120);
-
-                // Smart Voice Barge-In state (works on AEC3-cleaned uplink for effortless normal-voice barge-in)
-                let mut echo_floor_rms: f64 = 150.0;
-                let mut barge_streak: u8 = 0;
-                let mut barge_preroll: std::collections::VecDeque<Vec<u8>> =
-                    std::collections::VecDeque::with_capacity(4);
                 let mut barge_in_drop_until: Option<Instant> = None;
                 // Brief 150ms uplink mute right on call open so Muse never hears our ready chime
                 // while still letting pre-connect buffered speech flow right through.
@@ -1585,8 +1576,6 @@ impl VoiceBackend for MuseGadgetBackend {
                                     last_loud = Some(now);
                                     if !speaking {
                                         speaking = true;
-                                        barge_streak = 0;
-                                        barge_preroll.clear();
                                         // Smooth 5ms (80-sample) fade-in on reply start to prevent speaker click
                                         for (idx, chunk) in frame.chunks_exact_mut(2).take(80).enumerate() {
                                             let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f32;
@@ -1615,7 +1604,6 @@ impl VoiceBackend for MuseGadgetBackend {
                                         }).await;
                                     }
                                 }
-                                aec_worker.send_render(&frame);
                                 if let Some(tx) = &events_tx {
                                     let _ = tx.send(BackendEvent::DownlinkPcm(frame)).await;
                                 }
@@ -1653,53 +1641,13 @@ impl VoiceBackend for MuseGadgetBackend {
                                     {
                                         continue;
                                     }
-                                    let clean_pcm = aec_worker.process_capture(pcm16);
                                     if half_duplex && speaking {
-                                        // Conservative loudness barge-in fallback (1600 RMS / 140ms)
-                                        // so Q's speaker NEVER causes false 2-second dropouts over Wi-Fi;
-                                        // Always-On "Hello Q" Wake-Word Barge-In handles instant barge-in at any volume!
-                                        let uplink_rms = compute_pcm16_rms(&clean_pcm);
-                                        let barge_thresh = (echo_floor_rms * 3.0).max(1600.0);
-                                        if uplink_rms >= barge_thresh {
-                                            barge_streak = barge_streak.saturating_add(1);
-                                            if barge_preroll.len() >= 8 {
-                                                barge_preroll.pop_front();
-                                            }
-                                            barge_preroll.push_back(clean_pcm);
-                                            if barge_streak >= 7 {
-                                                let flushed_frames = downlink_queue.len();
-                                                downlink_queue.clear();
-                                                downlink_16k_buf.clear();
-                                                speaking = false;
-                                                barge_streak = 0;
-                                                barge_in_drop_until = Some(Instant::now() + Duration::from_millis(1500));
-                                                info!(
-                                                    uplink_rms = %format!("{:.0}", uplink_rms),
-                                                    echo_floor = %format!("{:.0}", echo_floor_rms),
-                                                    flushed_frames,
-                                                    "AEC3 + Smart voice barge-in triggered; stopped Q and opened uplink"
-                                                );
-                                                if let Some(tx) = &events_tx {
-                                                    let _ = tx.send(BackendEvent::State {
-                                                        state: SessionState::Listening,
-                                                        reason: Some("smart_barge_in".to_string()),
-                                                    }).await;
-                                                }
-                                                while let Some(pre) = barge_preroll.pop_front() {
-                                                    uplink_16k_buf.extend_from_slice(&pre);
-                                                }
-                                            } else {
-                                                continue;
-                                            }
-                                        } else {
-                                            echo_floor_rms = (echo_floor_rms * 0.92 + uplink_rms * 0.08).clamp(60.0, 600.0);
-                                            barge_streak = 0;
-                                            barge_preroll.clear();
-                                            continue;
-                                        }
-                                    } else {
-                                        uplink_16k_buf.extend_from_slice(&clean_pcm);
+                                        // Clean half-duplex while Q speaks (zero self-echo cutouts!).
+                                        // User interrupts anytime by saying "Hello Q" (Always-On Wake-Word
+                                        // Barge-In on the Dot) or tapping Action.
+                                        continue;
                                     }
+                                    uplink_16k_buf.extend_from_slice(&pcm16);
                                     let needed = UPLINK_16K_FRAME_SAMPLES * 2;
                                     while uplink_16k_buf.len() >= needed {
                                         let chunk16: Vec<u8> = uplink_16k_buf.drain(..needed).collect();
@@ -1743,8 +1691,6 @@ impl VoiceBackend for MuseGadgetBackend {
                                     downlink_queue.clear();
                                     downlink_16k_buf.clear();
                                     speaking = false;
-                                    barge_streak = 0;
-                                    barge_preroll.clear();
                                     barge_in_drop_until = Some(Instant::now() + Duration::from_millis(1500));
                                     info!(flushed_frames, "Wake-word barge-in received; stopped Q immediately and opened uplink");
                                     if let Some(tx) = &events_tx {
