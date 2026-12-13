@@ -588,6 +588,7 @@ echo "  ✅ Connected to Echo Dot in TWRP (Serial: $SERIAL)"
 echo "[4/6] Flashing Fire OS 6 (7623) to Slot B & Slot A (DO NOT UNPLUG)..."
 adb push "$FW_DIR/$FIREOS_NAME" /sdcard/update-7623.zip
 adb shell twrp install /sdcard/update-7623.zip
+echo "  Rebooting TWRP to flash the second slot (~40 seconds — please wait)..."
 adb reboot recovery
 sleep 8
 adb wait-for-recovery
@@ -731,6 +732,7 @@ adb shell twrp wipe cache
 adb shell twrp format data
 adb push "$FW_DIR/$FIREOS_NAME" /tmp/update.zip
 adb shell twrp install /tmp/update.zip
+echo "  Rebooting TWRP to flash the second slot (~40 seconds — please wait)..."
 adb reboot recovery
 sleep 8
 adb wait-for-recovery
