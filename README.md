@@ -1,4 +1,4 @@
-# 🎙️ Muse on Echo Dot (2nd Gen) — Easy Setup Guide
+# 🎙️ Muse on Echo Dot (2nd Gen) — All-in-One on Personal Linux PC
 
 Turn an old **Amazon Echo Dot (2nd Generation)** into a private, Amazon-free voice speaker for **Meta Muse** — with a simple web page to convert your Echo Dot, customize your wake word, and lock/unlock the microphones with the buttons on top.
 
