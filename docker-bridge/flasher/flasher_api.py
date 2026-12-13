@@ -373,7 +373,7 @@ def provision_worker(params: dict[str, Any]) -> None:
 device_id = "echo-dot-1"
 bridge_url = "{bridge_url}"
 auth_token_env = "DOTDOT_TOKEN"
-assistant_mic_sock = "/run/biscuit-mic/assistant.sock"
+assistant_mic_sock = "/run/biscuit-mic/call.sock"
 call_mic_sock = "/run/biscuit-mic/call.sock"
 ring_control_fifo = "/run/biscuit-ring/control"
 mute_state_file = "/run/biscuit-audio/muted"
@@ -384,9 +384,9 @@ enable_action_button = true
 enable_wake_word = true
 wake_word_model = "/var/lib/dotdot/models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
 wake_word_phrase = "{wake_words}"
-wake_word_threshold = 0.15
+wake_word_threshold = 0.12
 wake_word_score = 2.5
-wake_word_threads = 1
+wake_word_threads = 2
 play_earcons = true
 """
         # Build remote install script (no secrets echoed to stdout)
