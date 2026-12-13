@@ -468,6 +468,8 @@ FLASH_DOT_SH = r"""#!/usr/bin/env bash
 # Zero secrets, zero git clone, zero Docker required on the flashing PC.
 # ==============================================================================
 set -euo pipefail
+export PATH="$HOME/.platform-tools/platform-tools:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+trap 'rc=$?; echo ""; echo "❌ Flasher stopped unexpectedly on line $LINENO (exit code $rc)."; echo "   Do not panic — check the message above or re-run the command."; exit $rc' ERR
 
 WORK_DIR="$HOME/MuseDot_Flasher"
 FW_DIR="$WORK_DIR/firmware"
@@ -565,7 +567,7 @@ echo "[5/6] Backing up original factory firmware & earcons to $BKP_DIR/$SERIAL .
 adb push "$FW_DIR/amazon-biscuit-backup.zip" /tmp/amazon-biscuit-backup.zip
 adb shell twrp install /tmp/amazon-biscuit-backup.zip
 mkdir -p "$BKP_DIR/$SERIAL"
-adb pull /sdcard/biscuit-backup/. "$BKP_DIR/$SERIAL/"
+adb pull "/sdcard/biscuit-backup/$SERIAL/." "$BKP_DIR/$SERIAL/"
 adb shell touch /sdcard/biscuit-backup/COPIED
 adb shell rm -f /tmp/amazon-biscuit-backup.zip
 echo "  ✅ Factory backup saved safely to $BKP_DIR/$SERIAL"
