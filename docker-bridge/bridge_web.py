@@ -563,20 +563,25 @@ done
 (cd "$FW_DIR" && sha256sum -c --ignore-missing SHA256SUMS)
 echo "  ✅ All firmware SHA-256 checksums verified!"
 
-# 3. Unlock & enter TWRP via firebreak
+# 3. Unlock & enter TWRP via firebreak (skip if already in TWRP recovery)
 echo ""
-echo "[3/6] READY FOR YOUR ECHO DOT!"
-echo "  👉 1. Unplug the Echo Dot."
-echo "  👉 2. PRESS AND HOLD the Action button (•) on top."
-echo "  👉 3. Plug the micro-USB data cable into this computer."
-echo "  👉 4. Release the Action button when the light ring turns GREEN."
-echo ""
-uvx firebreak@latest twrp --force --verbose
+if adb get-state </dev/null 2>/dev/null | grep -qx "recovery"; then
+  echo "[3/6] ✅ Echo Dot is already in TWRP recovery — continuing!"
+else
+  echo "[3/6] READY FOR YOUR ECHO DOT!"
+  echo "  👉 1. Unplug the Echo Dot."
+  echo "  👉 2. PRESS AND HOLD the Action button (•) on top."
+  echo "  👉 3. Plug the micro-USB data cable into this computer."
+  echo "  👉 4. Release the Action button when the light ring turns GREEN."
+  echo "     (If this Dot was previously unlocked, hold '+' Volume Up for ~10s instead.)"
+  echo ""
+  uvx firebreak@latest twrp --force --verbose </dev/null
+fi
 
 echo "  Waiting for TWRP recovery over USB..."
-adb wait-for-recovery
+adb wait-for-recovery </dev/null
 sleep 3
-SERIAL="$(adb shell getprop ro.serialno | tr -d '\r\n')"
+SERIAL="$(adb shell getprop ro.serialno </dev/null | tr -d '\r\n')"
 echo "  ✅ Connected to Echo Dot in TWRP (Serial: $SERIAL)"
 
 # 4. Flash Fire OS 6 build 7623 to BOTH slots (B and A)
@@ -1190,7 +1195,7 @@ async function loadFlasherStatus() {
     const fBtn = document.getElementById('btnStartFlash');
     if (rBox) {
       const tokParam = backupUploadToken ? `?token=${encodeURIComponent(backupUploadToken)}` : '';
-      const cmd = `curl -kfsSL "${window.location.origin}/flash-dot.sh${tokParam}" | bash`;
+      const cmd = `curl -kfsSL "${window.location.origin}/flash-dot.sh${tokParam}" -o /tmp/flash-dot.sh && bash /tmp/flash-dot.sh`;
       document.getElementById('remoteFlashCmd').textContent = cmd;
       if (!u.usb_bus_mounted) {
         rBox.style.display = 'block';
@@ -1241,7 +1246,7 @@ function renderDotBackups(list) {
   }).join('');
 }
 async function copyRestoreCmd(serial) {
-  const cmd = `curl -kfsSL "${window.location.origin}/restore-dot.sh?serial=${encodeURIComponent(serial)}&token=${encodeURIComponent(backupUploadToken)}" | bash`;
+  const cmd = `curl -kfsSL "${window.location.origin}/restore-dot.sh?serial=${encodeURIComponent(serial)}&token=${encodeURIComponent(backupUploadToken)}" -o /tmp/restore-dot.sh && bash /tmp/restore-dot.sh`;
   await navigator.clipboard.writeText(cmd);
   toast(`1-line Stock Restore command copied for ${serial}!`);
 }
