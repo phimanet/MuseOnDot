@@ -43,6 +43,10 @@ ENV_PATH = DATA_DIR / "dotdot.env"
 ADMIN_PATH = DATA_DIR / "admin.json"
 DAILY_PATH = DATA_DIR / "daily_sidechat.json"
 AUDIT_PATH = DATA_DIR / "audit.log"
+BACKUP_TOK_PATH = DATA_DIR / "backup_upload.token"
+DOT_BACKUPS_DIR = BACKUP_DIR / "dot-factory-backups"
+SERIAL_RE = re.compile(r"^[A-Za-z0-9_-]{4,40}$")
+MAX_FACTORY_BACKUP_BYTES = 220 * 1024 * 1024  # 220 MB streaming cap for 108 MB Dot factory zips
 DAILY_SCRIPT = Path(os.environ.get("DOTDOT_DAILY_SIDECHAT_SCRIPT", "/app/ensure_daily_sidechat.py"))
 
 WEB_PORT = int(os.environ.get("DOTDOT_WEB_PORT", "8766"))
@@ -83,6 +87,30 @@ BRIDGE_PAUSED = False
 BRIDGE_LOGS: collections.deque[str] = collections.deque(maxlen=120)
 CONNECTED_DOTS: dict[str, dict] = {}
 STOP_EVENT = threading.Event()
+
+
+def get_backup_upload_token() -> str:
+    with STATE_LOCK:
+        if BACKUP_TOK_PATH.is_file():
+            tok = BACKUP_TOK_PATH.read_text(encoding="utf-8").strip()
+            if len(tok) >= 24:
+                return tok
+        tok = secrets.token_hex(16)
+        atomic_write(BACKUP_TOK_PATH, tok + "\n", mode=0o600)
+        return tok
+
+
+def list_dot_factory_backups() -> list[dict]:
+    DOT_BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
+    out = []
+    for p in sorted(DOT_BACKUPS_DIR.glob("*.zip"), key=lambda x: x.stat().st_mtime, reverse=True):
+        st = p.stat()
+        out.append({
+            "serial": p.stem,
+            "size_mb": round(st.st_size / (1024 * 1024), 1),
+            "saved_at": datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
+        })
+    return out
 
 
 def audit_log(event: str, client_ip: str = "", detail: str = "") -> None:
@@ -570,7 +598,33 @@ mkdir -p "$BKP_DIR/$SERIAL"
 adb pull "/sdcard/biscuit-backup/$SERIAL/." "$BKP_DIR/$SERIAL/"
 adb shell touch "/sdcard/biscuit-backup/$SERIAL/COPIED"
 adb shell rm -f /tmp/amazon-biscuit-backup.zip
-echo "  ✅ Factory backup saved safely to $BKP_DIR/$SERIAL"
+echo "  ✅ Factory backup saved locally to $BKP_DIR/$SERIAL"
+
+# Auto-upload zipped factory backup to the Bridge Server if BRIDGE_BASE & UPLOAD_TOKEN are provided
+BRIDGE_BASE="__BRIDGE_BASE__"
+UPLOAD_TOKEN="__UPLOAD_TOKEN__"
+if [ -n "$BRIDGE_BASE" ] && [ -n "$UPLOAD_TOKEN" ]; then
+  echo "  ☁️  Uploading factory backup ($SERIAL.zip) to your Bridge Server..."
+  ZIP_TMP="/tmp/dot_bkp_${SERIAL}.zip"
+  rm -f "$ZIP_TMP"
+  python3 -c "
+import os, zipfile
+src = '$BKP_DIR/$SERIAL'
+with zipfile.ZipFile('$ZIP_TMP', 'w', zipfile.ZIP_DEFLATED) as zf:
+    for root, _, files in os.walk(src):
+        for fn in files:
+            full = os.path.join(root, fn)
+            zf.write(full, os.path.relpath(full, src))
+"
+  if curl -kfsS -X POST --data-binary "@$ZIP_TMP" \
+      -H "Content-Type: application/zip" \
+      "${BRIDGE_BASE}/api/factory-backup/upload?serial=${SERIAL}&token=${UPLOAD_TOKEN}" >/dev/null; then
+    echo "  ✅ Factory backup safely saved on your Bridge Server (available for 1-line Stock Restore)!"
+  else
+    echo "  ⚠️  Could not upload backup to Bridge Server (local copy is still safe in $BKP_DIR/$SERIAL)."
+  fi
+  rm -f "$ZIP_TMP"
+fi
 
 # 6. Install postmarketOS v1.0 & Reboot
 echo "[6/6] Installing postmarketOS v1.0 (DO NOT UNPLUG)..."
@@ -587,6 +641,103 @@ echo "  1. Unplug USB and plug your Echo Dot into wall power."
 echo "  2. On your phone, join the open 'biscuit-XXXX' Wi-Fi network,"
 echo "     set your Dot username/password, and join your home Wi-Fi."
 echo "  3. Return to your Bridge Web GUI and run Step B (🚀 Finish Dot Setup)!"
+echo "=============================================================="
+echo ""
+"""
+
+RESTORE_DOT_SH = r"""#!/usr/bin/env bash
+# ==============================================================================
+# Muse on Echo Dot (2nd Gen) — 1-Line Restore Back to Stock Amazon Alexa
+# Downloads your Echo Dot's saved factory backup from your Bridge Server,
+# restores the stock partition layout, and flashes stock Amazon Fire OS 6.
+# ==============================================================================
+set -euo pipefail
+export PATH="$HOME/.platform-tools/platform-tools:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+trap 'rc=$?; echo ""; echo "❌ Restore stopped on line $LINENO (exit code $rc)."; exit $rc' ERR
+
+SERIAL="__SERIAL__"
+BRIDGE_BASE="__BRIDGE_BASE__"
+UPLOAD_TOKEN="__UPLOAD_TOKEN__"
+WORK_DIR="$HOME/MuseDot_Flasher"
+FW_DIR="$WORK_DIR/firmware"
+RESTORE_DIR="$WORK_DIR/restore_${SERIAL}"
+mkdir -p "$FW_DIR" "$RESTORE_DIR"
+
+FIREOS_NAME="update-kindle-biscuit_puffin-NS6574_user_7623_0013121734532.bin"
+FIREOS_URL="https://d1s31zyz7dcc2d.cloudfront.net/2026/8/3/f49aaff7-dd63-4d9c-9e9a-c17498267de5/${FIREOS_NAME}"
+FIREOS_SHA="64ab6d2dd85f8093abdd62c275d229c7e9fdd68e4d46892b48bdbd1d100d46d8"
+PMOS_BASE="https://github.com/liamtw22/pmaports-biscuit/releases/download/v1.0"
+
+echo ""
+echo "=============================================================="
+echo "  ♻️  Echo Dot (2nd Gen) — Restore Back to Stock Amazon Alexa"
+echo "  Target Serial: $SERIAL"
+echo "=============================================================="
+echo ""
+
+echo "[1/5] Downloading saved factory backup ($SERIAL.zip) from your Bridge Server..."
+ZIP_LOCAL="$WORK_DIR/${SERIAL}.zip"
+curl -kfsSL -o "$ZIP_LOCAL" "${BRIDGE_BASE}/api/factory-backup/download?serial=${SERIAL}&token=${UPLOAD_TOKEN}"
+rm -rf "$RESTORE_DIR" && mkdir -p "$RESTORE_DIR"
+python3 -m zipfile -e "$ZIP_LOCAL" "$RESTORE_DIR"
+echo "  ✅ Factory backup extracted!"
+
+echo "[2/5] Verifying stock restore files..."
+if [ ! -f "$FW_DIR/$FIREOS_NAME" ] || ! echo "$FIREOS_SHA  $FW_DIR/$FIREOS_NAME" | sha256sum -c - >/dev/null 2>&1; then
+  curl -fL --retry 3 -o "$FW_DIR/$FIREOS_NAME.tmp" "$FIREOS_URL"
+  echo "$FIREOS_SHA  $FW_DIR/$FIREOS_NAME.tmp" | sha256sum -c -
+  mv -f "$FW_DIR/$FIREOS_NAME.tmp" "$FW_DIR/$FIREOS_NAME"
+fi
+for f in SHA256SUMS amazon-biscuit-stock-restore.zip; do
+  if [ ! -f "$FW_DIR/$f" ]; then
+    curl -fL --retry 3 -o "$FW_DIR/$f.tmp" "$PMOS_BASE/$f"
+    mv -f "$FW_DIR/$f.tmp" "$FW_DIR/$f"
+  fi
+done
+(cd "$FW_DIR" && sha256sum -c --ignore-missing SHA256SUMS)
+
+echo ""
+echo "[3/5] READY FOR YOUR ECHO DOT ($SERIAL)!"
+echo "  👉 1. Unplug the Echo Dot."
+echo "  👉 2. PRESS AND HOLD the '+' (Volume Up) button on top."
+echo "  👉 3. Plug the micro-USB data cable into this computer."
+echo "  👉 4. Hold '+' for ~5 seconds until the ring turns solid blue, then release."
+echo ""
+adb wait-for-recovery
+sleep 3
+GOT_SERIAL="$(adb shell getprop ro.serialno | tr -d '\r\n')"
+if [ "$GOT_SERIAL" != "$SERIAL" ]; then
+  echo "❌ Connected Echo Dot is $GOT_SERIAL, but this restore backup belongs to $SERIAL! Stopping to keep your Dot safe."
+  exit 1
+fi
+
+echo "[4/5] Restoring factory partition layout & backup (~6 minutes — DO NOT UNPLUG)..."
+adb shell mkdir -p /tmp/biscuit-backup
+adb push "$RESTORE_DIR" "/tmp/biscuit-backup/$SERIAL"
+adb push "$FW_DIR/amazon-biscuit-stock-restore.zip" /tmp/amazon-biscuit-stock-restore.zip
+adb shell twrp install /tmp/amazon-biscuit-stock-restore.zip
+
+echo "[5/5] Formatting & flashing stock Amazon Fire OS 6 to both slots (~4 minutes — DO NOT UNPLUG)..."
+adb reboot recovery
+sleep 8
+adb wait-for-recovery
+sleep 3
+adb shell twrp wipe cache
+adb shell twrp format data
+adb push "$FW_DIR/$FIREOS_NAME" /tmp/update.zip
+adb shell twrp install /tmp/update.zip
+adb reboot recovery
+sleep 8
+adb wait-for-recovery
+sleep 3
+adb push "$FW_DIR/$FIREOS_NAME" /tmp/update.zip
+adb shell twrp install /tmp/update.zip
+adb reboot
+
+echo ""
+echo "=============================================================="
+echo "  🎉 RESTORED TO 100% STOCK AMAZON ALEXA!"
+echo "  Unplug USB, plug into wall power, and set up in the Alexa app."
 echo "=============================================================="
 echo ""
 """
@@ -821,6 +972,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <pre id="jobLogs" style="margin:0;max-height:180px;overflow:auto;background:#0a0f1c;border:1px solid var(--border);border-radius:10px;padding:10px;font-size:.78rem;color:#cbd5e1;white-space:pre-wrap;"></pre>
       </div>
+
+      <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+        <div style="font-weight:700;margin-bottom:6px;">📦 Saved Echo Dot Factory Backups (1-Line Restore to Stock Alexa)</div>
+        <div class="sub" style="margin-bottom:8px;">Every Echo Dot converted with the 1-line command automatically uploads its 108 MB factory backup here so you can return it to stock Amazon Alexa anytime.</div>
+        <div id="dotBackupsList" class="sub">Checking saved backups...</div>
+      </div>
     </div>
 
     <div class="card">
@@ -858,6 +1015,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <div class="toast" id="toast"></div>
 <script>
 let rawToken = '';
+let backupUploadToken = '';
 let tokenVisible = false;
 let mustChangeCreds = false;
 let isDefaultInstall = false;
@@ -935,6 +1093,8 @@ async function loadStatus() {
   if (res.status === 401) { checkAuth(); return; }
   const d = await res.json();
   rawToken = d.dotdot_token || '';
+  backupUploadToken = d.backup_upload_token || '';
+  renderDotBackups(d.dot_factory_backups || []);
   document.getElementById('bridgeIpVal').textContent = d.lan_ip;
   document.getElementById('bridgePortVal').textContent = d.ws_port;
   document.getElementById('tokenDisplay').textContent = tokenVisible ? rawToken : '••••••••••••••••••••••••••••••••';
@@ -1029,7 +1189,8 @@ async function loadFlasherStatus() {
     const rBox = document.getElementById('remoteFlashBox');
     const fBtn = document.getElementById('btnStartFlash');
     if (rBox) {
-      const cmd = `curl -kfsSL ${window.location.origin}/flash-dot.sh | bash`;
+      const tokParam = backupUploadToken ? `?token=${encodeURIComponent(backupUploadToken)}` : '';
+      const cmd = `curl -kfsSL "${window.location.origin}/flash-dot.sh${tokParam}" | bash`;
       document.getElementById('remoteFlashCmd').textContent = cmd;
       if (!u.usb_bus_mounted) {
         rBox.style.display = 'block';
@@ -1059,6 +1220,30 @@ async function loadFlasherStatus() {
   } catch (e) {
     box.innerHTML = '<span class="pill warn">FLASHER UNAVAILABLE</span>';
   }
+}
+function renderDotBackups(list) {
+  const el = document.getElementById('dotBackupsList');
+  if (!el) return;
+  if (!list.length) {
+    el.innerHTML = '<div class="sub">No Echo Dot factory backups saved yet — they upload here automatically when you convert an Echo Dot.</div>';
+    return;
+  }
+  el.innerHTML = list.map(b => {
+    const ser = escapeHtml(b.serial);
+    const dlUrl = `/api/factory-backup/download?serial=${encodeURIComponent(b.serial)}&token=${encodeURIComponent(backupUploadToken)}`;
+    return `<div class="stat" style="margin-top:6px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+      <div><strong>${ser}</strong> <span class="sub">(${escapeHtml(b.size_mb)} MB • ${escapeHtml(b.saved_at)})</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <a href="${dlUrl}" style="text-decoration:none;"><button type="button" style="padding:5px 10px;font-size:.8rem;">⬇️ Download</button></a>
+        <button type="button" class="danger" style="padding:5px 10px;font-size:.8rem;" onclick="copyRestoreCmd('${ser}')">♻️ Copy Restore-to-Stock Command</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+async function copyRestoreCmd(serial) {
+  const cmd = `curl -kfsSL "${window.location.origin}/restore-dot.sh?serial=${encodeURIComponent(serial)}&token=${encodeURIComponent(backupUploadToken)}" | bash`;
+  await navigator.clipboard.writeText(cmd);
+  toast(`1-line Stock Restore command copied for ${serial}!`);
 }
 async function copyRemoteFlashCmd() {
   const txt = document.getElementById('remoteFlashCmd').textContent;
@@ -1258,17 +1443,73 @@ class BridgeWebHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if not self._enforce_origin():
             return
-        if self.path == "/health":
+        parsed = urllib.parse.urlsplit(self.path)
+        path_only = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if path_only == "/health":
             self._send_json(200, {"ok": True})
             return
-        if self.path == "/flash-dot.sh":
-            body = FLASH_DOT_SH.encode("utf-8")
+        if path_only == "/flash-dot.sh":
+            tok = (qs.get("token", [""])[0] or "").strip()
+            expected_tok = get_backup_upload_token()
+            host_hdr = self.headers.get("Host", f"{detect_lan_ip()}:{WEB_PORT}")
+            scheme = "https" if TLS_ACTIVE else "http"
+            base = f"{scheme}://{host_hdr}" if hmac.compare_digest(tok, expected_tok) else ""
+            safe_tok = tok if hmac.compare_digest(tok, expected_tok) else ""
+            script = FLASH_DOT_SH.replace("__BRIDGE_BASE__", base).replace("__UPLOAD_TOKEN__", safe_tok)
+            body = script.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/x-shellscript; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self._headers()
             self.end_headers()
             self.wfile.write(body)
+            return
+        if path_only == "/restore-dot.sh":
+            serial = (qs.get("serial", [""])[0] or "").strip()
+            tok = (qs.get("token", [""])[0] or "").strip()
+            if not SERIAL_RE.match(serial) or not hmac.compare_digest(tok, get_backup_upload_token()):
+                self._send_json(403, {"error": "Invalid serial or token"})
+                return
+            host_hdr = self.headers.get("Host", f"{detect_lan_ip()}:{WEB_PORT}")
+            scheme = "https" if TLS_ACTIVE else "http"
+            script = (
+                RESTORE_DOT_SH.replace("__SERIAL__", serial)
+                .replace("__BRIDGE_BASE__", f"{scheme}://{host_hdr}")
+                .replace("__UPLOAD_TOKEN__", tok)
+            )
+            body = script.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/x-shellscript; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self._headers()
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path_only == "/api/factory-backup/download":
+            serial = (qs.get("serial", [""])[0] or "").strip()
+            tok = (qs.get("token", [""])[0] or "").strip()
+            if not SERIAL_RE.match(serial) or not (self._is_authenticated() or hmac.compare_digest(tok, get_backup_upload_token())):
+                self._send_json(403, {"error": "Forbidden"})
+                return
+            bkp_file = DOT_BACKUPS_DIR / f"{serial}.zip"
+            if not bkp_file.is_file():
+                self._send_json(404, {"error": "Backup not found"})
+                return
+            size = bkp_file.stat().st_size
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{serial}_factory_backup.zip"')
+            self.send_header("Content-Length", str(size))
+            self._headers()
+            self.end_headers()
+            with bkp_file.open("rb") as f:
+                while True:
+                    chunk = f.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
             return
         if self.path in ("/", "/index.html"):
             body = HTML_PAGE.encode("utf-8")
@@ -1299,6 +1540,8 @@ class BridgeWebHandler(BaseHTTPRequestHandler):
                 "lan_ip": detect_lan_ip(),
                 "ws_port": WS_PORT,
                 "dotdot_token": read_dotdot_token(),
+                "backup_upload_token": get_backup_upload_token(),
+                "dot_factory_backups": list_dot_factory_backups(),
                 "muse": get_muse_status(),
                 "bridge_running": running,
                 "bridge_paused": paused,
@@ -1335,6 +1578,50 @@ class BridgeWebHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         if not self._enforce_origin():
+            return
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/api/factory-backup/upload":
+            qs = urllib.parse.parse_qs(parsed.query)
+            serial = (qs.get("serial", [""])[0] or "").strip()
+            tok = (qs.get("token", [""])[0] or "").strip()
+            client_ip = self.client_address[0] if self.client_address else ""
+            if not SERIAL_RE.match(serial) or not hmac.compare_digest(tok, get_backup_upload_token()):
+                self._send_json(403, {"error": "Forbidden"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self._send_json(400, {"error": "Invalid Content-Length"})
+                return
+            if length <= 4 or length > MAX_FACTORY_BACKUP_BYTES:
+                self._send_json(413, {"error": "Backup file size out of range"})
+                return
+            DOT_BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
+            dest = DOT_BACKUPS_DIR / f"{serial}.zip"
+            tmp = dest.with_suffix(".zip.tmp")
+            remaining = length
+            first4 = b""
+            try:
+                with tmp.open("wb") as f:
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(1024 * 1024, remaining))
+                        if not chunk:
+                            break
+                        if len(first4) < 4:
+                            first4 += chunk[: 4 - len(first4)]
+                        f.write(chunk)
+                        remaining -= len(chunk)
+                if first4[:4] != b"PK\x03\x04":
+                    tmp.unlink(missing_ok=True)
+                    self._send_json(400, {"error": "Invalid ZIP file magic bytes"})
+                    return
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, dest)
+                audit_log("DOT_FACTORY_BACKUP_SAVED", client_ip, f"serial={serial} bytes={length}")
+                self._send_json(200, {"ok": True, "serial": serial, "bytes": length})
+            except Exception as exc:
+                tmp.unlink(missing_ok=True)
+                self._send_json(500, {"error": str(exc)})
             return
         if self.path == "/api/auth/setup":
             if ADMIN_PATH.is_file():
