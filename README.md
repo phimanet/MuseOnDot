@@ -13,6 +13,8 @@ Turn an old **Amazon Echo Dot (2nd Generation)** into a private, Amazon-free voi
 ---
 
 ## Step 1 — Run the 1-Command Installer on Your Linux Computer
+> **What this step does:** Sets up your Linux computer as the private "Bridge" that connects your Echo Dot to Meta Muse, prepares USB/Bluetooth permissions, pairs your Muse account once, and starts the easy Web Control Center so you never need the terminal again.
+
 Open the **Terminal** app on your Linux computer, paste these 3 lines, and press **Enter**:
 
 ```bash
@@ -31,6 +33,8 @@ The guided installer will automatically:
 ---
 
 ## Step 2 — Open the Web Control Center
+> **What this step does:** Locks down your new Bridge Control Center with your own private username and password so nobody else on your network can change your settings or access your Muse connection.
+
 1. Open the link shown in the terminal (**`http://<your-computer-ip>:8766`**) on your phone, iPad, or computer.
 2. Sign in with the temporary first-time login: **`admin`** / **`admin`**.
 3. Pick your own **new username and password** when prompted.
@@ -38,6 +42,8 @@ The guided installer will automatically:
 ---
 
 ## Step 3 — Convert Your Echo Dot (Guided in the Web Page)
+> **What this step does:** Safely backs up your Echo Dot's original factory software to your computer, removes Amazon/Alexa completely, and installs clean open-source Linux onto the Echo Dot over USB.
+
 1. Scroll to **✨ Convert & Provision a New Echo Dot** on the web page.
 2. **Unplug** your Echo Dot.
 3. **Press and hold the Action button (`•`)** on top of the Echo Dot, then **plug the USB cable** into your Linux computer.
@@ -47,6 +53,8 @@ The guided installer will automatically:
 ---
 
 ## Step 4 — Connect Your Echo Dot to Wi-Fi & Finish Setup
+> **What this step does:** Connects your newly converted Echo Dot to your home Wi-Fi, then automatically installs the wake-word engine, hardware microphone lock, Echo Dot web settings page (`:8090`), and private link to your Bridge — and turns developer SSH access OFF for security.
+
 1. Unplug the Echo Dot from your computer and plug it into **wall power**.
 2. On your phone, open **Wi-Fi Settings** and join the open network named **`biscuit-XXXX`**.
 3. Follow the screen on your phone to choose your **home Wi-Fi** and set a password for the Echo Dot.
@@ -58,6 +66,7 @@ The guided installer will automatically:
 ---
 
 ## Everyday Controls (Cheat Sheet)
+> **What this section does:** Quick reference for unlocking/locking the microphones, talking to Muse, changing your wake word, or wiping the Echo Dot if you ever give it to a friend.
 
 | What you want to do | What to press or say |
 | :--- | :--- |
