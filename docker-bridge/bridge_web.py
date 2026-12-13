@@ -278,6 +278,7 @@ def parse_bridge_settings() -> dict:
 
 
 def _track_log_line(line: str) -> None:
+    print(line, flush=True)
     BRIDGE_LOGS.append(line)
     # Track connected/disconnected Echo Dots from dotdot bridge logs
     m_hello = re.search(r"Satellite Hello received peer_addr=([^\s]+) client_id=(\d+) device_id=([^\s]+) .*muted=(true|false)", line)

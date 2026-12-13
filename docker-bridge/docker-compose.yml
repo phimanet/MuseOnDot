@@ -6,6 +6,11 @@ services:
       dockerfile: docker-bridge/Dockerfile
     container_name: muse_dot_bridge
     restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "5"
     security_opt:
       - no-new-privileges:true
     cap_drop:
