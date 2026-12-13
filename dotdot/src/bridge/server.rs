@@ -231,7 +231,19 @@ impl SharedState {
         };
         match action {
             TriggerAction::Start => {
-                self.start_call_locked(source_label, keyword).await;
+                if is_active {
+                    let active_kind = {
+                        let tracking = self.tracking.lock().await;
+                        tracking.active_backend.unwrap_or(self.default_backend_kind)
+                    };
+                    let backend = self.backend_for_kind(active_kind);
+                    info!(source = source_label, keyword = keyword.unwrap_or(""), "Active call wake-word barge-in triggered");
+                    if let Err(err) = backend.barge_in().await {
+                        warn!(%err, "Error triggering barge-in on backend");
+                    }
+                } else {
+                    self.start_call_locked(source_label, keyword).await;
+                }
             }
             TriggerAction::Stop => {
                 self.stop_call_locked(format!("trigger_stop:{source_label}"))

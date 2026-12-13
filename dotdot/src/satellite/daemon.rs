@@ -304,7 +304,16 @@ impl SatelliteDaemon {
                         continue;
                     }
                     if session_state.is_active() {
-                        debug!(%keyword, "Ignoring wake word during active call");
+                        info!(%keyword, "Wake word detected during active call; triggering instant barge-in");
+                        let _ = playback_tx.try_send(PlaybackCommand::Stop);
+                        let msg = ControlMessage::Trigger {
+                            action: TriggerAction::Start,
+                            source: TriggerSource::WakeWord,
+                            keyword: Some(keyword),
+                        };
+                        if let Err(err) = ws_sink.send(Message::Text(msg.to_json()?.into())).await {
+                            break Err(err.into());
+                        }
                         continue;
                     }
                     info!(%keyword, "Wake word detected; sending start trigger");
