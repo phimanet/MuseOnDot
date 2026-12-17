@@ -94,6 +94,35 @@ async def ensure_sidechat(today_str: str, label: str, *, force_recreate: bool = 
         ),
         muse_api.FETCH_TIMEOUT_S,
     )
+    if status == 401 and pairing.get("refresh_token"):
+        sdk_path = STATE_DIR / "sdk_token"
+        sdk_tok = sdk_path.read_text(encoding="utf-8").strip() if sdk_path.exists() else None
+        if not quiet:
+            print("Access token expired (401); refreshing via https://api.muse.ai/device_token/refresh...", file=sys.stderr)
+        tokens, ref_status = await asyncio.wait_for(
+            asyncio.to_thread(
+                muse_api.refresh_device_token,
+                pairing["refresh_token"],
+                node_id,
+                muse_api.api_root(),
+                sdk_tok,
+            ),
+            muse_api.FETCH_TIMEOUT_S,
+        )
+        if tokens and ref_status == 200:
+            import time
+            pairing["access_token"] = tokens["access_token"]
+            pairing["refresh_token"] = tokens["refresh_token"]
+            pairing["access_token_saved_at"] = int(time.time())
+            atomic_write_text(STATE_DIR / "pairing.json", json.dumps(pairing, indent=2) + "\n", mode=0o600)
+            vms, status = await asyncio.wait_for(
+                asyncio.to_thread(
+                    muse_api.fetch_vms_with_status,
+                    pairing["access_token"],
+                    muse_api.api_root(pairing.get("api_url_v2", "")),
+                ),
+                muse_api.FETCH_TIMEOUT_S,
+            )
     if status != 200 or not vms:
         raise RuntimeError(f"VM lookup failed (HTTP {status}, vms={len(vms) if vms else 0})")
 

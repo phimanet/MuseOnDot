@@ -957,7 +957,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
             After flashing, join <code>biscuit-XXXX</code> Wi-Fi on your phone, connect the Dot to your home Wi-Fi, then enter its IP below (Bridge IP &amp; Secret Code are filled automatically, and SSH is turned OFF at the end):
           </p>
           <div style="display:grid;gap:8px;">
-            <input type="text" id="provDotIp" placeholder="Echo Dot IP (e.g. 192.168.1.50)">
+            <div style="display:flex;gap:8px;align-items:center;">
+              <input type="text" id="provDotIp" placeholder="Echo Dot IP (e.g. 192.168.1.50)" style="flex:1;">
+              <button type="button" class="secondary" id="btnFindDots" onclick="discoverDots()" style="white-space:nowrap;">🔍 Find My Echo Dot</button>
+            </div>
+            <div id="discoveredDotsBox" style="display:none;gap:6px;flex-wrap:wrap;align-items:center;"></div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
               <input type="text" id="provDotUser" value="user" placeholder="Dot username">
               <input type="password" id="provDotPass" placeholder="Dot password">
@@ -1265,6 +1269,40 @@ async function startUsbFlash() {
   if (!res.ok) { toast(d.error || 'Could not start flasher'); return; }
   toast('USB Echo Dot conversion started!');
   loadFlasherStatus();
+}
+async function discoverDots() {
+  const btn = document.getElementById('btnFindDots');
+  const box = document.getElementById('discoveredDotsBox');
+  const hint = document.getElementById('provDotIp').value.trim();
+  btn.disabled = true;
+  btn.textContent = '⏳ Scanning LAN...';
+  box.style.display = 'flex';
+  box.innerHTML = '<span class="sub">Scanning your local network for Echo Dots (~2–3 seconds)...</span>';
+  try {
+    const res = await fetch('/api/flasher/discover-dots', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hint }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      box.innerHTML = `<span class="sub">${escapeHtml(d.error || 'Scan failed')}</span>`;
+      return;
+    }
+    const dots = d.dots || [];
+    if (!dots.length) {
+      box.innerHTML = '<span class="sub">No Echo Dots found on this subnet yet. If your Dot is on another VLAN (e.g. 192.168.73), type the first 3 numbers above and click Find again.</span>';
+      return;
+    }
+    box.innerHTML = dots.map(dot =>
+      `<button type="button" class="secondary" style="font-size:.82rem;padding:6px 10px;" onclick="document.getElementById('provDotIp').value='${escapeJsAttr(dot.ip)}';toast('Selected ${escapeJsAttr(dot.ip)}');">${escapeHtml(dot.ip)} — ${escapeHtml(dot.label)}</button>`
+    ).join('');
+  } catch (e) {
+    box.innerHTML = '<span class="sub">Network scan error.</span>';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔍 Find My Echo Dot';
+  }
 }
 async function startDotProvision() {
   const dot_ip = document.getElementById('provDotIp').value.trim();
@@ -1727,6 +1765,14 @@ class BridgeWebHandler(BaseHTTPRequestHandler):
         elif self.path == "/api/flasher/flash-start":
             code, resp = flasher_request("POST", "/api/flash-start", {}, timeout=10)
             audit_log("ECHO_USB_FLASH_STARTED", client_ip, f"http={code}")
+            self._send_json(code, resp)
+        elif self.path == "/api/flasher/discover-dots":
+            body = self._read_json()
+            if body is None:
+                return
+            hint = str(body.get("hint", "")).strip()
+            subnets = [s for s in [hint, detect_lan_ip(), client_ip] if s]
+            code, resp = flasher_request("POST", "/api/discover-dots", {"subnets": subnets}, timeout=15)
             self._send_json(code, resp)
         elif self.path == "/api/flasher/provision-start":
             body = self._read_json()

@@ -1458,6 +1458,8 @@ impl VoiceBackend for MuseGadgetBackend {
                 const MAX_DOWNLINK_QUEUE_FRAMES: usize = 6000; // 120 seconds @ 20ms (prevents TTS burst drops)
                 let mut speaking = false;
                 let mut last_loud: Option<Instant> = None;
+                let mut last_activity = Instant::now();
+                const IDLE_CALL_TIMEOUT_SECS: u64 = 120;
                 let mut input_held = false;
                 // No-AGC2 Smart Voice Barge-In on raw 7-mic beamformed audio (900 RMS / 80ms)
                 let mut echo_floor_rms: f64 = 180.0;
@@ -1491,6 +1493,7 @@ impl VoiceBackend for MuseGadgetBackend {
                                 let rms = compute_pcm16_rms(&frame);
                                 if rms >= rms_thresh {
                                     last_loud = Some(now);
+                                    last_activity = now;
                                     if !speaking {
                                         speaking = true;
                                         barge_streak = 0;
@@ -1540,6 +1543,16 @@ impl VoiceBackend for MuseGadgetBackend {
                                         }).await;
                                     }
                                 }
+                                if !speaking
+                                    && now.duration_since(last_activity)
+                                        >= Duration::from_secs(IDLE_CALL_TIMEOUT_SECS)
+                                {
+                                    info!(
+                                        idle_secs = IDLE_CALL_TIMEOUT_SECS,
+                                        "Call idle timeout reached; closing call cleanly so Dot returns to wake-word mode"
+                                    );
+                                    break;
+                                }
                                 // Keep Echo Dot PipeWire + biscuit-dsp hardware codec (hw:0,0)
                                 // continuously awake during active calls with inaudible ±16 LSB
                                 // dither (-66 dBFS) so it never releases the codec and clips Muse's
@@ -1559,6 +1572,9 @@ impl VoiceBackend for MuseGadgetBackend {
                                         || Instant::now() < chime_mute_until
                                     {
                                         continue;
+                                    }
+                                    if compute_pcm16_rms(&pcm16) >= 350.0 {
+                                        last_activity = Instant::now();
                                     }
                                     if half_duplex && speaking {
                                         // No-AGC2 Smart Voice Barge-In (900 RMS / 80ms = 4 frames) on the Dot's

@@ -511,6 +511,17 @@ class FlasherHandler(BaseHTTPRequestHandler):
             with job_lock:
                 self._send_json(200, dict(job_state))
             return
+        if self.path == "/api/discover-dots":
+            body = self._read_json()
+            if body is None:
+                return
+            raw_subnets = body.get("subnets") or []
+            if not isinstance(raw_subnets, list):
+                raw_subnets = []
+            dots = discover_echo_dots([str(s) for s in raw_subnets[:3]])
+            self._send_json(200, {"ok": True, "dots": dots})
+            return
+
         self._send_json(404, {"error": "Not found"})
 
     def do_POST(self) -> None:
@@ -592,7 +603,98 @@ class FlasherHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
             return
 
+        if self.path == "/api/discover-dots":
+            body = self._read_json()
+            if body is None:
+                return
+            raw_subnets = body.get("subnets") or []
+            if not isinstance(raw_subnets, list):
+                raw_subnets = []
+            dots = discover_echo_dots([str(s) for s in raw_subnets[:3]])
+            self._send_json(200, {"ok": True, "dots": dots})
+            return
+
         self._send_json(404, {"error": "Not found"})
+
+
+import concurrent.futures
+import ipaddress
+import socket
+import urllib.request
+
+def _probe_dot_host(ip: str) -> dict | None:
+    """Fast probe for an Echo Dot (port 8090 Muse Web GUI or port 22 postmarketOS OpenSSH)."""
+    found_8090 = False
+    label = ""
+    try:
+        with socket.create_connection((ip, 8090), timeout=0.35) as s:
+            s.settimeout(0.4)
+            s.sendall(b"GET /api/status HTTP/1.0\r\nHost: dot\r\n\r\n")
+            resp = s.recv(512).decode("utf-8", "ignore")
+            if "biscuit" in resp.lower() or "muse" in resp.lower() or "dotdot" in resp.lower() or "401 Unauthorized" in resp:
+                found_8090 = True
+                label = "Muse Echo Dot (:8090)"
+    except OSError:
+        pass
+    ssh_banner = ""
+    try:
+        with socket.create_connection((ip, 22), timeout=0.35) as s:
+            s.settimeout(0.4)
+            ssh_banner = s.recv(64).decode("utf-8", "ignore").strip()
+    except OSError:
+        pass
+    if found_8090:
+        return {"ip": ip, "label": label, "ssh_open": bool(ssh_banner), "port8090": True}
+    if ssh_banner.startswith("SSH-2.0-OpenSSH_10") or ssh_banner.startswith("SSH-2.0-OpenSSH_9"):
+        # Verify reverse DNS or report as SSH-ready postmarketOS candidate
+        try:
+            host = socket.gethostbyaddr(ip)[0]
+        except OSError:
+            host = ""
+        if "biscuit" in host.lower():
+            return {"ip": ip, "label": f"Echo Dot ({host}, SSH ready)", "ssh_open": True, "port8090": False}
+        if ssh_banner.startswith("SSH-2.0-OpenSSH_10"):
+            return {"ip": ip, "label": f"postmarketOS / Echo Dot candidate ({ssh_banner})", "ssh_open": True, "port8090": False}
+    return None
+
+
+def discover_echo_dots(subnets: list[str]) -> list[dict]:
+    """Scan up to 3 private /24 subnets in parallel (~2s) for postmarketOS / Muse Echo Dots."""
+    targets: list[str] = []
+    seen_nets: set[str] = set()
+    for hint in subnets:
+        hint = (hint or "").strip()
+        if not hint:
+            continue
+        try:
+            if "/" in hint:
+                net = ipaddress.ip_network(hint, strict=False)
+            else:
+                parts = hint.split(".")
+                if len(parts) == 3:
+                    net = ipaddress.ip_network(f"{hint}.0/24", strict=False)
+                else:
+                    ip_obj = ipaddress.ip_address(hint)
+                    net = ipaddress.ip_network(f"{ip_obj}/24", strict=False)
+            if not isinstance(net, ipaddress.IPv4Network) or not net.is_private:
+                continue
+            key = str(net)
+            if key in seen_nets or len(seen_nets) >= 3:
+                continue
+            seen_nets.add(key)
+            targets.extend(str(h) for h in net.hosts())
+        except ValueError:
+            continue
+
+    results: list[dict] = []
+    if not targets:
+        return results
+    with concurrent.futures.ThreadPoolExecutor(max_workers=64) as pool:
+        for res in pool.map(_probe_dot_host, targets):
+            if res:
+                results.append(res)
+    results.sort(key=lambda r: (not r["port8090"], ipaddress.ip_address(r["ip"])))
+    return results
 
 
 def main() -> None:
