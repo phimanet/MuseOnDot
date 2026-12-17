@@ -512,9 +512,6 @@ class FlasherHandler(BaseHTTPRequestHandler):
                 self._send_json(200, dict(job_state))
             return
         if self.path == "/api/discover-dots":
-            body = self._read_json()
-            if body is None:
-                return
             raw_subnets = body.get("subnets") or []
             if not isinstance(raw_subnets, list):
                 raw_subnets = []
@@ -604,9 +601,6 @@ class FlasherHandler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/api/discover-dots":
-            body = self._read_json()
-            if body is None:
-                return
             raw_subnets = body.get("subnets") or []
             if not isinstance(raw_subnets, list):
                 raw_subnets = []
@@ -623,38 +617,31 @@ import socket
 import urllib.request
 
 def _probe_dot_host(ip: str) -> dict | None:
-    """Fast probe for an Echo Dot (port 8090 Muse Web GUI or port 22 postmarketOS OpenSSH)."""
+    """Fast probe (<250ms/host) for an Echo Dot (port 8090 Muse Web GUI or port 22 postmarketOS OpenSSH)."""
     found_8090 = False
     label = ""
     try:
-        with socket.create_connection((ip, 8090), timeout=0.35) as s:
-            s.settimeout(0.4)
+        with socket.create_connection((ip, 8090), timeout=0.25) as s:
+            s.settimeout(0.25)
             s.sendall(b"GET /api/status HTTP/1.0\r\nHost: dot\r\n\r\n")
             resp = s.recv(512).decode("utf-8", "ignore")
-            if "biscuit" in resp.lower() or "muse" in resp.lower() or "dotdot" in resp.lower() or "401 Unauthorized" in resp:
+            if "biscuit" in resp.lower() or "muse" in resp.lower() or "dotdot" in resp.lower() or "401 unauthorized" in resp.lower():
                 found_8090 = True
                 label = "Muse Echo Dot (:8090)"
     except OSError:
         pass
     ssh_banner = ""
-    try:
-        with socket.create_connection((ip, 22), timeout=0.35) as s:
-            s.settimeout(0.4)
-            ssh_banner = s.recv(64).decode("utf-8", "ignore").strip()
-    except OSError:
-        pass
-    if found_8090:
-        return {"ip": ip, "label": label, "ssh_open": bool(ssh_banner), "port8090": True}
-    if ssh_banner.startswith("SSH-2.0-OpenSSH_10") or ssh_banner.startswith("SSH-2.0-OpenSSH_9"):
-        # Verify reverse DNS or report as SSH-ready postmarketOS candidate
+    if not found_8090:
         try:
-            host = socket.gethostbyaddr(ip)[0]
+            with socket.create_connection((ip, 22), timeout=0.25) as s:
+                s.settimeout(0.25)
+                ssh_banner = s.recv(64).decode("utf-8", "ignore").strip()
         except OSError:
-            host = ""
-        if "biscuit" in host.lower():
-            return {"ip": ip, "label": f"Echo Dot ({host}, SSH ready)", "ssh_open": True, "port8090": False}
-        if ssh_banner.startswith("SSH-2.0-OpenSSH_10"):
-            return {"ip": ip, "label": f"postmarketOS / Echo Dot candidate ({ssh_banner})", "ssh_open": True, "port8090": False}
+            pass
+    if found_8090:
+        return {"ip": ip, "label": label, "ssh_open": False, "port8090": True}
+    if ssh_banner.startswith("SSH-2.0-OpenSSH_10"):
+        return {"ip": ip, "label": f"postmarketOS Echo Dot ({ssh_banner})", "ssh_open": True, "port8090": False}
     return None
 
 
@@ -689,7 +676,7 @@ def discover_echo_dots(subnets: list[str]) -> list[dict]:
     results: list[dict] = []
     if not targets:
         return results
-    with concurrent.futures.ThreadPoolExecutor(max_workers=64) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=128) as pool:
         for res in pool.map(_probe_dot_host, targets):
             if res:
                 results.append(res)
