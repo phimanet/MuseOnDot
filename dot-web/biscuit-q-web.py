@@ -286,6 +286,203 @@ def _auto_disable_ssh() -> None:
     subprocess.run(["rc-service", "sshd", "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
 
 
+WPA_CONF_PATH = Path("/etc/wpa_supplicant/wpa_supplicant.conf")
+WIFI_LOCK = threading.RLock()
+
+
+def _parse_wpa_conf(raw: str) -> tuple[list[str], list[dict]]:
+    """Parse wpa_supplicant.conf into (header_lines, network_blocks). Never leaks PSK to UI."""
+    header: list[str] = []
+    networks: list[dict] = []
+    lines = raw.splitlines()
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if s.startswith("network={"):
+            block_lines: list[str] = []
+            i += 1
+            while i < len(lines) and lines[i].strip() != "}":
+                block_lines.append(lines[i])
+                i += 1
+            ssid = ""
+            priority = 0
+            scan_ssid = False
+            key_mgmt = "WPA-PSK"
+            for bl in block_lines:
+                bs = bl.strip()
+                m_ssid = re.match(r'^ssid="([^"]*)"$', bs)
+                if m_ssid:
+                    ssid = m_ssid.group(1)
+                m_pri = re.match(r"^priority=(-?\d+)$", bs)
+                if m_pri:
+                    priority = int(m_pri.group(1))
+                if bs == "scan_ssid=1":
+                    scan_ssid = True
+                if bs == "key_mgmt=NONE":
+                    key_mgmt = "NONE"
+            networks.append({
+                "ssid": ssid,
+                "priority": priority,
+                "hidden": scan_ssid,
+                "open": key_mgmt == "NONE",
+                "raw_lines": block_lines,
+            })
+        else:
+            if not networks:
+                header.append(lines[i])
+        i += 1
+    if not any("ctrl_interface=" in h for h in header):
+        header = ["ctrl_interface=/var/run/wpa_supplicant", "update_config=1", "country=US"]
+    return header, networks
+
+
+def _write_wpa_conf_atomic(header: list[str], networks: list[dict]) -> None:
+    out_lines = [h for h in header if h.strip()]
+    for net in networks:
+        out_lines.append("network={")
+        for rl in net["raw_lines"]:
+            out_lines.append(rl)
+        out_lines.append("}")
+    content = "\n".join(out_lines) + "\n"
+    tmp = WPA_CONF_PATH.with_name(".wpa_supplicant.conf.tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, WPA_CONF_PATH)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def list_saved_wifi() -> list[dict]:
+    current_ssid = get_wifi_info().get("ssid", "")
+    with WIFI_LOCK:
+        raw = read_text(WPA_CONF_PATH, "")
+        _, nets = _parse_wpa_conf(raw)
+    result = [
+        {
+            "ssid": n["ssid"],
+            "priority": n["priority"],
+            "hidden": n["hidden"],
+            "open": n["open"],
+            "current": bool(current_ssid and n["ssid"] == current_ssid),
+        }
+        for n in nets
+        if n["ssid"]
+    ]
+    result.sort(key=lambda x: (not x["current"], -x["priority"], x["ssid"].lower()))
+    return result
+
+
+def scan_nearby_wifi() -> list[dict]:
+    subprocess.run(["wpa_cli", "-i", "wlan0", "scan"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+    time.sleep(1.5)
+    out = subprocess.run(["wpa_cli", "-i", "wlan0", "scan_results"], capture_output=True, text=True, timeout=5, check=False)
+    by_ssid: dict[str, dict] = {}
+    for line in (out.stdout or "").splitlines()[1:]:
+        parts = line.split("\t")
+        if len(parts) < 5:
+            continue
+        freq, sig, flags, ssid = parts[1].strip(), parts[2].strip(), parts[3].strip(), parts[4].strip()
+        if not ssid or ssid.startswith("\\x00"):
+            continue
+        try:
+            sig_dbm = int(sig)
+        except ValueError:
+            sig_dbm = -100
+        prev = by_ssid.get(ssid)
+        if not prev or sig_dbm > prev["signal"]:
+            by_ssid[ssid] = {
+                "ssid": ssid,
+                "signal": sig_dbm,
+                "secured": ("WPA" in flags or "RSN" in flags or "WEP" in flags),
+                "band": "5 GHz" if freq.startswith("5") else "2.4 GHz",
+            }
+    return sorted(by_ssid.values(), key=lambda x: -x["signal"])[:25]
+
+
+def add_saved_wifi(payload: dict) -> tuple[int, dict]:
+    if read_text(LOCK_STATE_PATH, "0") == "1":
+        return 403, {"error": "Echo Dot is LOCKED. Physically unlock it first (Mic, +, +, -) to add Wi-Fi."}
+    ssid = str(payload.get("ssid", "")).strip()
+    password = str(payload.get("password", ""))
+    hidden = bool(payload.get("hidden", False))
+    try:
+        priority = max(0, min(1000, int(payload.get("priority", 50))))
+    except (TypeError, ValueError):
+        priority = 50
+    if not ssid or len(ssid) > 64 or any(c in ssid for c in ('"', "\n", "\r", "\0")):
+        return 400, {"error": "Invalid Wi-Fi SSID (1–64 chars, no quotes or newlines)."}
+    if password and (len(password) < 8 or len(password) > 63 or any(c in password for c in ("\n", "\r", "\0"))):
+        return 400, {"error": "WPA2 Wi-Fi password must be 8–63 characters (or leave blank for an open network)."}
+
+    block_lines = [f'\tssid="{ssid}"']
+    if password:
+        proc = subprocess.run(
+            ["wpa_passphrase", ssid],
+            input=password + "\n",
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        psk_hex = ""
+        for ln in (proc.stdout or "").splitlines():
+            ls = ln.strip()
+            if ls.startswith("psk=") and not ls.startswith("#"):
+                psk_hex = ls
+                break
+        if not psk_hex:
+            return 500, {"error": "Could not compute WPA2 PSK hash."}
+        block_lines.append(f"\t{psk_hex}")
+    else:
+        block_lines.append("\tkey_mgmt=NONE")
+    if hidden:
+        block_lines.append("\tscan_ssid=1")
+    block_lines.append(f"\tpriority={priority}")
+
+    with WIFI_LOCK:
+        raw = read_text(WPA_CONF_PATH, "")
+        header, nets = _parse_wpa_conf(raw)
+        nets = [n for n in nets if n["ssid"] != ssid]
+        nets.append({
+            "ssid": ssid,
+            "priority": priority,
+            "hidden": hidden,
+            "open": not bool(password),
+            "raw_lines": block_lines,
+        })
+        _write_wpa_conf_atomic(header, nets)
+    subprocess.run(["wpa_cli", "-i", "wlan0", "reconfigure"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
+    return 200, {"ok": True, "networks": list_saved_wifi()}
+
+
+def delete_saved_wifi(payload: dict) -> tuple[int, dict]:
+    if read_text(LOCK_STATE_PATH, "0") == "1":
+        return 403, {"error": "Echo Dot is LOCKED. Physically unlock it first (Mic, +, +, -) to remove Wi-Fi."}
+    ssid = str(payload.get("ssid", "")).strip()
+    if not ssid:
+        return 400, {"error": "SSID is required."}
+    with WIFI_LOCK:
+        raw = read_text(WPA_CONF_PATH, "")
+        header, nets = _parse_wpa_conf(raw)
+        remaining = [n for n in nets if n["ssid"] != ssid]
+        if len(remaining) == len(nets):
+            return 404, {"error": f"Saved network '{ssid}' not found."}
+        if not remaining:
+            return 400, {"error": "Cannot remove the last remaining Wi-Fi network (add another Wi-Fi first)."}
+        _write_wpa_conf_atomic(header, remaining)
+    subprocess.run(["wpa_cli", "-i", "wlan0", "reconfigure"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
+    return 200, {"ok": True, "networks": list_saved_wifi()}
+
+
 def set_ssh_mode(mode: str) -> tuple[int, dict]:
     global SSH_TEMP_TIMER, SSH_TEMP_UNTIL
     if mode in ("temp30", "permanent"):
@@ -456,11 +653,41 @@ def ask_gemini_helper(api_key: str, question: str) -> str:
     return "\n".join(p.get("text", "") for p in parts if p.get("text")).strip() or "No response returned."
 
 
+PWA_MANIFEST_JSON = json.dumps({
+    "name": "Muse on Echo Dot",
+    "short_name": "Muse Dot",
+    "start_url": "/",
+    "display": "standalone",
+    "background_color": "#0f172a",
+    "theme_color": "#0f172a",
+    "icons": [
+        {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}
+    ],
+}, indent=2)
+
+PWA_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">'
+    '<rect width="128" height="128" rx="28" fill="#0f172a"/>'
+    '<circle cx="64" cy="64" r="46" fill="none" stroke="#38bdf8" stroke-width="8"/>'
+    '<rect x="52" y="34" width="24" height="40" rx="12" fill="#f1f5f9"/>'
+    '<path d="M40 64a24 24 0 0 0 48 0" fill="none" stroke="#38bdf8" stroke-width="6" stroke-linecap="round"/>'
+    '<line x1="64" y1="88" x2="64" y2="100" stroke="#38bdf8" stroke-width="6" stroke-linecap="round"/>'
+    '</svg>'
+)
+
+
 HTML_PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Muse Dot">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon.svg">
 <title>Muse on Echo Dot — Device Setup</title>
 <style>
   :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#f1f5f9; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
@@ -600,6 +827,46 @@ HTML_PAGE = r"""<!DOCTYPE html>
     </div>
 
     <div class="card">
+      <h2>📶 Saved Wi-Fi Networks (Multi-SSID)</h2>
+      <p style="color:var(--muted);font-size:.88rem;margin:0 0 10px;">
+        Save multiple Wi-Fi networks (Home, iPhone Hotspot, Office, Travel). Higher priority connects first automatically. Adding or removing Wi-Fi requires the Dot to be physically unlocked (<code>Mic, +, +, −</code>).
+      </p>
+      <div id="savedWifiList" style="display:grid;gap:8px;margin-bottom:12px;">
+        <span style="color:var(--muted);font-size:.88rem;">Loading saved networks…</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <button type="button" id="scanWifiBtn" onclick="scanNearbyWifi()">🔍 Scan Nearby Wi-Fi</button>
+      </div>
+      <div id="nearbyWifiBox" style="display:none;gap:6px;flex-wrap:wrap;margin-bottom:12px;"></div>
+      <div class="row">
+        <div>
+          <label for="wifi_ssid">Wi-Fi Name (SSID)</label>
+          <input id="wifi_ssid" type="text" placeholder="e.g. HomeWiFi or iPhone Hotspot">
+        </div>
+        <div>
+          <label for="wifi_pass">Wi-Fi Password (blank if open)</label>
+          <input id="wifi_pass" type="password" placeholder="WPA2 password (stored hashed)">
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label for="wifi_priority">Priority (higher connects first)</label>
+          <select id="wifi_priority" style="width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:#0c111d;color:var(--text);font-size:.95rem;">
+            <option value="100">100 — Home / Primary</option>
+            <option value="50" selected>50 — Backup / iPhone Hotspot</option>
+            <option value="10">10 — Travel / Secondary</option>
+          </select>
+        </div>
+        <div style="display:flex;align-items:flex-end;">
+          <label class="check" style="margin:0 0 10px;"><input id="wifi_hidden" type="checkbox"> Hidden SSID</label>
+        </div>
+      </div>
+      <div style="margin-top:12px;">
+        <button type="button" class="primary" id="addWifiBtn" onclick="addWifiNetwork()">➕ Save Wi-Fi Network</button>
+      </div>
+    </div>
+
+    <div class="card">
       <h2>Hardware Button Controls</h2>
       <ul style="margin:0;padding-left:18px;">
         <li><strong>Unlock (&lt;0.5s):</strong> Press <code>Mic</code>, then <code>+</code>, <code>+</code>, <code>−</code></li>
@@ -722,10 +989,101 @@ function updateUrlPreview() {
   const p = parseInt(document.getElementById('bridge_port').value, 10) || 8765;
   document.getElementById('urlPreview').textContent = h ? `Formatted URL: ws://${h}:${p}/ws` : 'Enter your Bridge IP address (e.g. 192.168.1.100)';
 }
+function escapeJsAttr(s) {
+  return escapeHtml(String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+}
+function renderWifiNetworks(nets) {
+  const box = document.getElementById('savedWifiList');
+  if (!nets || !nets.length) {
+    box.innerHTML = '<span style="color:var(--muted);font-size:.88rem;">No saved Wi-Fi networks found.</span>';
+    return;
+  }
+  box.innerHTML = nets.map(n => {
+    const cur = n.current ? '<span class="pill ok">Connected</span>' : '<span class="pill">Saved</span>';
+    const pri = `<span class="pill">Priority ${Number(n.priority) || 0}</span>`;
+    const delBtn = nets.length > 1
+      ? `<button type="button" class="danger" style="padding:6px 10px;font-size:.82rem;" onclick="deleteWifiNetwork('${escapeJsAttr(n.ssid)}')">🗑️ Remove</button>`
+      : '';
+    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:#0c111d;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><strong>${escapeHtml(n.ssid)}</strong> ${cur} ${pri}</div>
+      <div>${delBtn}</div>
+    </div>`;
+  }).join('');
+}
+async function loadWifiNetworks() {
+  try {
+    const res = await fetch('/api/wifi/networks');
+    if (!res.ok) return;
+    const d = await res.json();
+    renderWifiNetworks(d.networks || []);
+  } catch (e) {}
+}
+async function scanNearbyWifi() {
+  const btn = document.getElementById('scanWifiBtn');
+  const box = document.getElementById('nearbyWifiBox');
+  btn.disabled = true;
+  btn.textContent = '⏳ Scanning…';
+  box.style.display = 'flex';
+  box.innerHTML = '<span style="color:var(--muted);font-size:.85rem;">Scanning nearby Wi-Fi (~2s)…</span>';
+  try {
+    const res = await fetch('/api/wifi/scan');
+    const d = await res.json();
+    const list = d.networks || [];
+    if (!list.length) {
+      box.innerHTML = '<span style="color:var(--muted);font-size:.85rem;">No nearby networks found.</span>';
+      return;
+    }
+    box.innerHTML = list.map(n =>
+      `<button type="button" style="padding:6px 10px;font-size:.82rem;" onclick="document.getElementById('wifi_ssid').value='${escapeJsAttr(n.ssid)}';toast('Selected ${escapeJsAttr(n.ssid)}');">${escapeHtml(n.ssid)} (${escapeHtml(n.band)}, ${Number(n.signal)} dBm)</button>`
+    ).join('');
+  } catch (e) {
+    box.innerHTML = '<span style="color:var(--muted);font-size:.85rem;">Scan failed.</span>';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔍 Scan Nearby Wi-Fi';
+  }
+}
+async function addWifiNetwork() {
+  const btn = document.getElementById('addWifiBtn');
+  const ssid = document.getElementById('wifi_ssid').value.trim();
+  const password = document.getElementById('wifi_pass').value;
+  const priority = parseInt(document.getElementById('wifi_priority').value, 10) || 50;
+  const hidden = document.getElementById('wifi_hidden').checked;
+  if (!ssid) { toast('Enter a Wi-Fi SSID first'); return; }
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/wifi/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ssid, password, priority, hidden }),
+    });
+    const d = await res.json();
+    if (!res.ok) { toast(d.error || 'Could not save Wi-Fi'); return; }
+    document.getElementById('wifi_ssid').value = '';
+    document.getElementById('wifi_pass').value = '';
+    renderWifiNetworks(d.networks || []);
+    toast(`Saved Wi-Fi "${ssid}"!`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+async function deleteWifiNetwork(ssid) {
+  if (!confirm(`Remove saved Wi-Fi "${ssid}"?`)) return;
+  const res = await fetch('/api/wifi/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ssid }),
+  });
+  const d = await res.json();
+  if (!res.ok) { toast(d.error || 'Could not remove Wi-Fi'); return; }
+  renderWifiNetworks(d.networks || []);
+  toast(`Removed "${ssid}"`);
+}
 async function loadStatus() {
   const res = await fetch('/api/status');
   if (!res.ok) { toast('Failed to load status'); return; }
   renderStatus(await res.json());
+  loadWifiNetworks();
 }
 async function saveConfig(e) {
   e.preventDefault();
@@ -902,7 +1260,27 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
-        if not self._enforce_origin() or not self._require_auth():
+        if not self._enforce_origin():
+            return
+        if self.path == "/manifest.json":
+            body = PWA_MANIFEST_JSON.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self._send_security_headers()
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/icon.svg":
+            body = PWA_ICON_SVG.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self._send_security_headers()
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if not self._require_auth():
             return
         if self.path in ("/", "/index.html"):
             body = HTML_PAGE.encode("utf-8")
@@ -914,6 +1292,10 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif self.path == "/api/status":
             self._send_json(200, get_full_status())
+        elif self.path == "/api/wifi/networks":
+            self._send_json(200, {"ok": True, "networks": list_saved_wifi()})
+        elif self.path == "/api/wifi/scan":
+            self._send_json(200, {"ok": True, "networks": scan_nearby_wifi()})
         elif self.path == "/api/export-archive":
             data = build_export_zip()
             ts = time.strftime("%Y%m%d_%H%M%S")
@@ -946,6 +1328,18 @@ class Handler(BaseHTTPRequestHandler):
             if payload is None:
                 return
             code, resp = set_ssh_mode(str(payload.get("mode", "")).strip())
+            self._send_json(code, resp)
+        elif self.path == "/api/wifi/add":
+            payload = self._read_json_body()
+            if payload is None:
+                return
+            code, resp = add_saved_wifi(payload)
+            self._send_json(code, resp)
+        elif self.path == "/api/wifi/delete":
+            payload = self._read_json_body()
+            if payload is None:
+                return
+            code, resp = delete_saved_wifi(payload)
             self._send_json(code, resp)
         elif self.path == "/api/factory-reset":
             payload = self._read_json_body()
