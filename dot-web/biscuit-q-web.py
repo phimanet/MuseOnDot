@@ -251,6 +251,7 @@ def get_full_status() -> dict:
         "ssh_temp_remaining_sec": rem,
         "auto_lock_minutes": read_auto_lock_minutes(),
         "bridge_check": bridge_check,
+        "standalone": get_standalone_muse_status(),
         "config": cfg,
     }
 
@@ -288,6 +289,140 @@ def _auto_disable_ssh() -> None:
 
 WPA_CONF_PATH = Path("/etc/wpa_supplicant/wpa_supplicant.conf")
 WIFI_LOCK = threading.RLock()
+BRIDGE_CONFIG_PATH = Path("/var/lib/dotdot/bridge.toml")
+MUSE_STATE_DIR = Path("/var/lib/dotdot/musegadget")
+MUSE_LOCK = threading.RLock()
+
+
+def get_standalone_muse_status() -> dict:
+    enabled = BRIDGE_CONFIG_PATH.is_file()
+    paired = (MUSE_STATE_DIR / "pairing.json").is_file() and (MUSE_STATE_DIR / "identity.json").is_file()
+    node_id = ""
+    if paired:
+        try:
+            pdata = json.loads((MUSE_STATE_DIR / "pairing.json").read_text(encoding="utf-8"))
+            node_id = str(pdata.get("node_id", "")).strip()
+        except Exception:
+            pass
+    return {
+        "enabled": enabled,
+        "paired": paired,
+        "node_id": node_id,
+        "bridge_service": service_status("dotdot-bridge") if enabled else "disabled",
+    }
+
+
+def _atomic_write_bytes(path: Path, data: bytes, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def handle_standalone_muse_upload(payload: dict) -> tuple[int, dict]:
+    if read_text(LOCK_STATE_PATH, "0") == "1":
+        return 403, {"error": "Echo Dot is LOCKED. Physically unlock it first (Mic, +, +, -) to upload Muse credentials."}
+    files_to_save: dict[str, bytes] = {}
+    if payload.get("zip_base64"):
+        try:
+            raw_zip = base64.b64decode(payload["zip_base64"])
+            with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+                for info in zf.infolist():
+                    base = os.path.basename(info.filename)
+                    if base in ("identity.json", "pairing.json", "sdk_token"):
+                        files_to_save[base] = zf.read(info)
+        except Exception as exc:
+            return 400, {"error": f"Invalid ZIP archive: {exc}"}
+    else:
+        for field, fname in (("identity_json", "identity.json"), ("pairing_json", "pairing.json"), ("sdk_token", "sdk_token")):
+            val = str(payload.get(field, "")).strip()
+            if val:
+                files_to_save[fname] = (val + "\n").encode("utf-8")
+    if "identity.json" not in files_to_save or "pairing.json" not in files_to_save:
+        return 400, {"error": "Both identity.json and pairing.json are required."}
+    try:
+        json.loads(files_to_save["identity.json"].decode("utf-8"))
+        pdata = json.loads(files_to_save["pairing.json"].decode("utf-8"))
+        if not pdata.get("access_token") or not pdata.get("node_id"):
+            return 400, {"error": "pairing.json is missing access_token or node_id."}
+    except Exception as exc:
+        return 400, {"error": f"Invalid JSON credentials: {exc}"}
+    with MUSE_LOCK:
+        MUSE_STATE_DIR.mkdir(parents=True, exist_ok=True)
+        os.chmod(MUSE_STATE_DIR, 0o700)
+        for fname, raw in files_to_save.items():
+            _atomic_write_bytes(MUSE_STATE_DIR / fname, raw, mode=0o600)
+    subprocess.run(["rc-service", "dotdot-bridge", "restart"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
+    subprocess.run(["rc-service", "dotdot-satellite", "restart"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
+    return 200, {"ok": True, "standalone": get_standalone_muse_status()}
+
+
+def _standalone_token_refresh_loop() -> None:
+    """Proactively refresh Meta Muse token every 6 hours via https://api.muse.ai/device_token/refresh."""
+    while True:
+        time.sleep(60)
+        if not BRIDGE_CONFIG_PATH.is_file():
+            time.sleep(3600)
+            continue
+        pairing_path = MUSE_STATE_DIR / "pairing.json"
+        if not pairing_path.is_file():
+            time.sleep(600)
+            continue
+        try:
+            with MUSE_LOCK:
+                p = json.loads(pairing_path.read_text(encoding="utf-8"))
+            saved_at = int(p.get("access_token_saved_at") or 0)
+            if time.time() - saved_at < 6 * 3600:
+                time.sleep(1800)
+                continue
+            ref = str(p.get("refresh_token") or "").strip()
+            node_id = str(p.get("node_id") or "").strip()
+            if not ref or not node_id:
+                time.sleep(3600)
+                continue
+            raw_ref = ref.rsplit(":", 1)[-1]
+            body = {"device_id": node_id}
+            sdk_path = MUSE_STATE_DIR / "sdk_token"
+            if sdk_path.is_file():
+                sdk_val = sdk_path.read_text(encoding="utf-8").strip()
+                if sdk_val:
+                    body["sdk_token"] = sdk_val
+            req = urllib.request.Request(
+                "https://api.muse.ai/device_token/refresh",
+                data=json.dumps(body).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer hatch_refresh:{raw_ref}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "muse-on-dot-standalone/1.0",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data.get("payload"), dict):
+                data = data["payload"]
+            if data.get("access_token") and data.get("refresh_token"):
+                with MUSE_LOCK:
+                    p["access_token"] = data["access_token"]
+                    p["refresh_token"] = data["refresh_token"]
+                    p["access_token_saved_at"] = int(time.time())
+                    _atomic_write_bytes(pairing_path, (json.dumps(p, indent=2) + "\n").encode("utf-8"), mode=0o600)
+                subprocess.run(["rc-service", "dotdot-bridge", "restart"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
+        except Exception:
+            pass
+        time.sleep(1800)
 
 
 def _parse_wpa_conf(raw: str) -> tuple[list[str], list[dict]]:
@@ -826,6 +961,35 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </form>
     </div>
 
+    <div class="card" id="standaloneCard" style="display:none;">
+      <h2>🤖 Standalone On-Dot Muse Relay (All-in-One Mode)</h2>
+      <p style="color:var(--muted);font-size:.88rem;margin:0 0 10px;">
+        This Echo Dot runs its own built-in Muse Relay on <code>127.0.0.1:8765</code> — no Docker server or Linux PC needed! Upload your Meta Muse credentials below while physically unlocked (<code>Mic, +, +, −</code>).
+      </p>
+      <div style="margin-bottom:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <span>Relay Service: <span id="standaloneRelayPill" class="pill warn">Checking…</span></span>
+        <span>Muse Pairing: <span id="standalonePairPill" class="pill warn">Checking…</span></span>
+      </div>
+      <div style="margin-bottom:10px;">
+        <label for="museZipFile">Option A — Upload <code>musegadget.zip</code> (from <code>pair_muse.sh</code> or Bridge export)</label>
+        <input id="museZipFile" type="file" accept=".zip" onchange="uploadMuseZip(this)">
+      </div>
+      <details style="margin-top:8px;">
+        <summary style="cursor:pointer;color:var(--accent);font-size:.9rem;">Option B — Paste <code>identity.json</code>, <code>pairing.json</code> &amp; <code>sdk_token</code></summary>
+        <div style="margin-top:8px;">
+          <label for="museIdentText">identity.json</label>
+          <textarea id="museIdentText" rows="2" placeholder='{"mac":"...","private_key":"..."}'></textarea>
+          <label for="musePairText">pairing.json</label>
+          <textarea id="musePairText" rows="3" placeholder='{"access_token":"...","refresh_token":"...","node_id":"..."}'></textarea>
+          <label for="museSdkText">sdk_token (mgst_...)</label>
+          <input id="museSdkText" type="password" placeholder="mgst_...">
+          <div style="margin-top:10px;">
+            <button type="button" class="primary" onclick="uploadMuseText()">💾 Save Muse Credentials</button>
+          </div>
+        </div>
+      </details>
+    </div>
+
     <div class="card">
       <h2>📶 Saved Wi-Fi Networks (Multi-SSID)</h2>
       <p style="color:var(--muted);font-size:.88rem;margin:0 0 10px;">
@@ -980,6 +1144,15 @@ function renderStatus(d) {
   document.getElementById('wake_word_score').value = d.config.wake_word_score;
   document.getElementById('enable_wake_word').checked = !!d.config.enable_wake_word;
   document.getElementById('enable_action_button').checked = !!d.config.enable_action_button;
+  if (d.standalone && d.standalone.enabled) {
+    document.getElementById('standaloneCard').style.display = 'block';
+    const rp = document.getElementById('standaloneRelayPill');
+    rp.className = 'pill ' + (d.standalone.bridge_service === 'running' ? 'ok' : 'err');
+    rp.textContent = d.standalone.bridge_service === 'running' ? 'Running (127.0.0.1:8765)' : 'Stopped';
+    const pp = document.getElementById('standalonePairPill');
+    pp.className = 'pill ' + (d.standalone.paired ? 'ok' : 'warn');
+    pp.textContent = d.standalone.paired ? ('Paired (' + (d.standalone.node_id || 'OK') + ')') : 'Not Paired Yet';
+  }
   if (typeof d.auto_lock_minutes !== 'undefined') {
     document.getElementById('auto_lock_minutes').value = String(d.auto_lock_minutes);
   }
@@ -1078,6 +1251,42 @@ async function deleteWifiNetwork(ssid) {
   if (!res.ok) { toast(d.error || 'Could not remove Wi-Fi'); return; }
   renderWifiNetworks(d.networks || []);
   toast(`Removed "${ssid}"`);
+}
+async function uploadMuseZip(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    const b64 = String(reader.result || '').split(',')[1] || '';
+    const res = await fetch('/api/muse/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ zip_base64: b64 }),
+    });
+    const d = await res.json();
+    input.value = '';
+    if (!res.ok) { toast(d.error || 'Upload failed'); return; }
+    toast('Muse credentials saved & Relay started!');
+    loadStatus();
+  };
+  reader.readAsDataURL(file);
+}
+async function uploadMuseText() {
+  const identity_json = document.getElementById('museIdentText').value.trim();
+  const pairing_json = document.getElementById('musePairText').value.trim();
+  const sdk_token = document.getElementById('museSdkText').value.trim();
+  const res = await fetch('/api/muse/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identity_json, pairing_json, sdk_token }),
+  });
+  const d = await res.json();
+  if (!res.ok) { toast(d.error || 'Save failed'); return; }
+  document.getElementById('museIdentText').value = '';
+  document.getElementById('musePairText').value = '';
+  document.getElementById('museSdkText').value = '';
+  toast('Muse credentials saved & Relay started!');
+  loadStatus();
 }
 async function loadStatus() {
   const res = await fetch('/api/status');
@@ -1341,6 +1550,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             code, resp = delete_saved_wifi(payload)
             self._send_json(code, resp)
+        elif self.path == "/api/muse/upload":
+            payload = self._read_json_body()
+            if payload is None:
+                return
+            code, resp = handle_standalone_muse_upload(payload)
+            self._send_json(code, resp)
         elif self.path == "/api/factory-reset":
             payload = self._read_json_body()
             if payload is None:
@@ -1373,6 +1588,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    threading.Thread(target=_standalone_token_refresh_loop, daemon=True).start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.serve_forever()
 

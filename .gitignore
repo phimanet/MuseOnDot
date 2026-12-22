@@ -42,3 +42,4 @@ dotdot-bridge/
 
 # Include pre-packaged Echo Dot wake-word model inside dot-assets/
 !dot-assets/kws-model.tar.bz2
+echo5-cannoli/

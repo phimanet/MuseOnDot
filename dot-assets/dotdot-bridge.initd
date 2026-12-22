@@ -1,0 +1,24 @@
+#!/sbin/openrc-run
+name="dotdot-bridge"
+description="Standalone local Meta Muse Voice Relay on Echo Dot (127.0.0.1:8765)"
+command="/var/lib/dotdot/dotdot"
+command_args="bridge run --config /var/lib/dotdot/bridge.toml --dotenv /var/lib/dotdot/.env"
+command_background="yes"
+pidfile="/run/dotdot-bridge.pid"
+output_log="/tmp/dotdot-bridge.log"
+error_log="/tmp/dotdot-bridge.log"
+respawn_delay=3
+respawn_max=0
+
+depend() {
+    need net
+    after networking wpa_supplicant
+    before dotdot-satellite
+}
+
+start_pre() {
+    if [ ! -f /var/lib/dotdot/bridge.toml ] || [ ! -f /var/lib/dotdot/musegadget/pairing.json ]; then
+        ewarn "Standalone bridge not configured or not paired yet — skipping start."
+        return 1
+    fi
+}
