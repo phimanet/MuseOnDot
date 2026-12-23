@@ -292,6 +292,60 @@ WIFI_LOCK = threading.RLock()
 BRIDGE_CONFIG_PATH = Path("/var/lib/dotdot/bridge.toml")
 MUSE_STATE_DIR = Path("/var/lib/dotdot/musegadget")
 MUSE_LOCK = threading.RLock()
+PAIR_LOCK = threading.RLock()
+PAIR_STATE: dict = {"status": "idle", "message": "", "started_at": 0}
+
+
+def _run_ble_pair_worker(sdk_token: str) -> None:
+    try:
+        with MUSE_LOCK:
+            MUSE_STATE_DIR.mkdir(parents=True, exist_ok=True)
+            os.chmod(MUSE_STATE_DIR, 0o700)
+            _atomic_write_bytes(MUSE_STATE_DIR / "sdk_token", (sdk_token.strip() + "\n").encode("utf-8"), mode=0o600)
+        env = dict(os.environ)
+        env["MUSEGADGET_STATE_DIR"] = str(MUSE_STATE_DIR)
+        env["PYTHONPATH"] = "/var/lib/dotdot/pylibs" + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        with PAIR_LOCK:
+            PAIR_STATE["status"] = "pairing"
+            PAIR_STATE["message"] = "Bluetooth is open! Open the Meta Muse app on your phone -> Settings -> Devices -> Add device -> tap MuseGadgetXXXXXX -> Confirm."
+        proc = subprocess.run(
+            ["/usr/bin/python3", "-m", "musegadget", "pair", "--force", "--timeout", "300"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=320,
+            check=False,
+        )
+        if proc.returncode == 0 and (MUSE_STATE_DIR / "pairing.json").is_file():
+            subprocess.run(["rc-service", "dotdot-bridge", "restart"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
+            subprocess.run(["rc-service", "dotdot-satellite", "restart"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
+            with PAIR_LOCK:
+                PAIR_STATE["status"] = "done"
+                PAIR_STATE["message"] = "Paired with Meta Muse! Your Echo Dot is ready — just say 'Hello Muse'!"
+        else:
+            err = (proc.stderr or proc.stdout or "Pairing timed out or failed.").strip().splitlines()
+            tail = err[-1] if err else "Pairing did not complete."
+            with PAIR_LOCK:
+                PAIR_STATE["status"] = "error"
+                PAIR_STATE["message"] = f"Pairing did not finish: {tail}"
+    except Exception as exc:
+        with PAIR_LOCK:
+            PAIR_STATE["status"] = "error"
+            PAIR_STATE["message"] = f"Pairing error: {exc}"
+
+
+def start_on_dot_ble_pair(payload: dict) -> tuple[int, dict]:
+    if read_text(LOCK_STATE_PATH, "0") == "1":
+        return 403, {"error": "Echo Dot is LOCKED. Physically unlock it first (Mic, +, +, -) to pair with Meta Muse."}
+    sdk_token = str(payload.get("sdk_token", "")).strip()
+    if not sdk_token or len(sdk_token) < 12 or any(c in sdk_token for c in ("\n", "\r", " ")):
+        return 400, {"error": "Please paste your free Meta Muse SDK token (starts with mgst_...) first."}
+    with PAIR_LOCK:
+        if PAIR_STATE.get("status") == "pairing":
+            return 409, {"error": "Bluetooth pairing is already active — open the Meta Muse app and tap Add device!"}
+        PAIR_STATE.update({"status": "pairing", "message": "Starting Bluetooth pairing on Echo Dot...", "started_at": int(time.time())})
+    threading.Thread(target=_run_ble_pair_worker, args=(sdk_token,), daemon=True).start()
+    return 200, {"ok": True, "pair": dict(PAIR_STATE)}
 
 
 def get_standalone_muse_status() -> dict:
@@ -962,21 +1016,27 @@ HTML_PAGE = r"""<!DOCTYPE html>
     </div>
 
     <div class="card" id="standaloneCard" style="display:none;">
-      <h2>🤖 Standalone On-Dot Muse Relay (All-in-One Mode)</h2>
+      <h2>🤖 Connect to Meta Muse (Built-In)</h2>
       <p style="color:var(--muted);font-size:.88rem;margin:0 0 10px;">
-        This Echo Dot runs its own built-in Muse Relay on <code>127.0.0.1:8765</code> — no Docker server or Linux PC needed! Upload your Meta Muse credentials below while physically unlocked (<code>Mic, +, +, −</code>).
+        This Echo Dot connects directly to Meta Muse on its own — no computer or server needed! Make sure the Dot is unlocked (<code>Mic, +, +, −</code>) first.
       </p>
-      <div style="margin-bottom:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <div style="margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <span>Relay Service: <span id="standaloneRelayPill" class="pill warn">Checking…</span></span>
-        <span>Muse Pairing: <span id="standalonePairPill" class="pill warn">Checking…</span></span>
+        <span>Meta Muse: <span id="standalonePairPill" class="pill warn">Checking…</span></span>
       </div>
-      <div style="margin-bottom:10px;">
-        <label for="museZipFile">Option A — Upload <code>musegadget.zip</code> (from <code>pair_muse.sh</code> or Bridge export)</label>
-        <input id="museZipFile" type="file" accept=".zip" onchange="uploadMuseZip(this)">
+      <div style="padding:12px;border:1px solid var(--border);border-radius:10px;background:#0c111d;margin-bottom:10px;">
+        <label for="bleSdkToken" style="margin-top:0;">1. Paste your free Meta Muse token from <a href="https://gadgets.muse.ai/settings/sdk-tokens" target="_blank" rel="noopener" style="color:var(--accent);">gadgets.muse.ai/settings/sdk-tokens</a></label>
+        <input id="bleSdkToken" type="password" placeholder="Paste mgst_... token here">
+        <div style="margin-top:10px;">
+          <button type="button" class="primary" id="btnBlePair" onclick="startBlePair()">🔵 Pair with Meta Muse App</button>
+        </div>
+        <div id="blePairStatus" style="margin-top:8px;font-size:.88rem;color:var(--muted);display:none;"></div>
       </div>
       <details style="margin-top:8px;">
-        <summary style="cursor:pointer;color:var(--accent);font-size:.9rem;">Option B — Paste <code>identity.json</code>, <code>pairing.json</code> &amp; <code>sdk_token</code></summary>
+        <summary style="cursor:pointer;color:var(--muted);font-size:.85rem;">Advanced — Upload existing pairing files (.zip or JSON)</summary>
         <div style="margin-top:8px;">
+          <label for="museZipFile">Upload <code>musegadget.zip</code></label>
+          <input id="museZipFile" type="file" accept=".zip" onchange="uploadMuseZip(this)">
           <label for="museIdentText">identity.json</label>
           <textarea id="museIdentText" rows="2" placeholder='{"mac":"...","private_key":"..."}'></textarea>
           <label for="musePairText">pairing.json</label>
@@ -984,7 +1044,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <label for="museSdkText">sdk_token (mgst_...)</label>
           <input id="museSdkText" type="password" placeholder="mgst_...">
           <div style="margin-top:10px;">
-            <button type="button" class="primary" onclick="uploadMuseText()">💾 Save Muse Credentials</button>
+            <button type="button" onclick="uploadMuseText()">💾 Save Pairing Files</button>
           </div>
         </div>
       </details>
@@ -1252,6 +1312,54 @@ async function deleteWifiNetwork(ssid) {
   renderWifiNetworks(d.networks || []);
   toast(`Removed "${ssid}"`);
 }
+let blePollTimer = null;
+async function startBlePair() {
+  const btn = document.getElementById('btnBlePair');
+  const box = document.getElementById('blePairStatus');
+  const sdk_token = document.getElementById('bleSdkToken').value.trim();
+  if (!sdk_token) { toast('Paste your mgst_... token first'); return; }
+  btn.disabled = true;
+  box.style.display = 'block';
+  box.textContent = 'Opening Bluetooth pairing on Echo Dot...';
+  try {
+    const res = await fetch('/api/muse/pair-start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sdk_token }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      box.textContent = d.error || 'Could not start pairing.';
+      btn.disabled = false;
+      return;
+    }
+    document.getElementById('bleSdkToken').value = '';
+    box.textContent = d.pair.message;
+    pollBlePair();
+  } catch (e) {
+    box.textContent = 'Connection error starting pairing.';
+    btn.disabled = false;
+  }
+}
+async function pollBlePair() {
+  if (blePollTimer) clearTimeout(blePollTimer);
+  try {
+    const res = await fetch('/api/muse/pair-status');
+    if (res.ok) {
+      const d = await res.json();
+      const box = document.getElementById('blePairStatus');
+      const btn = document.getElementById('btnBlePair');
+      if (d.message) { box.style.display = 'block'; box.textContent = d.message; }
+      if (d.status === 'pairing') {
+        btn.disabled = true;
+        blePollTimer = setTimeout(pollBlePair, 2000);
+      } else {
+        btn.disabled = false;
+        if (d.status === 'done') { toast('Paired with Meta Muse!'); loadStatus(); }
+      }
+    }
+  } catch (e) {}
+}
 async function uploadMuseZip(input) {
   const file = input.files && input.files[0];
   if (!file) return;
@@ -1505,6 +1613,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "networks": list_saved_wifi()})
         elif self.path == "/api/wifi/scan":
             self._send_json(200, {"ok": True, "networks": scan_nearby_wifi()})
+        elif self.path == "/api/muse/pair-status":
+            with PAIR_LOCK:
+                self._send_json(200, dict(PAIR_STATE))
         elif self.path == "/api/export-archive":
             data = build_export_zip()
             ts = time.strftime("%Y%m%d_%H%M%S")
@@ -1555,6 +1666,12 @@ class Handler(BaseHTTPRequestHandler):
             if payload is None:
                 return
             code, resp = handle_standalone_muse_upload(payload)
+            self._send_json(code, resp)
+        elif self.path == "/api/muse/pair-start":
+            payload = self._read_json_body()
+            if payload is None:
+                return
+            code, resp = start_on_dot_ble_pair(payload)
             self._send_json(code, resp)
         elif self.path == "/api/factory-reset":
             payload = self._read_json_body()

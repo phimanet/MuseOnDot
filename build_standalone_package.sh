@@ -20,6 +20,7 @@ cp "$ROOT/dot-assets/dotdot-aarch64" \
    "$ROOT/dot-assets/dotdot-satellite.initd" \
    "$ROOT/dot-assets/libsherpa-onnx-c-api.so" \
    "$ROOT/dot-assets/kws-model.tar.bz2" \
+   "$ROOT/dot-assets/musegadget.tar.gz" \
    "$PKG/dot-assets/"
 cp "$ROOT/dot-web/biscuit-q-web.py" \
    "$ROOT/dot-web/biscuit-q-web.initd" \

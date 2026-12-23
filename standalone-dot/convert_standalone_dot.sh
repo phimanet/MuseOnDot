@@ -143,6 +143,7 @@ step_provision_standalone() {
     "$ASSETS_DIR/dotdot-satellite.initd" \
     "$ASSETS_DIR/libsherpa-onnx-c-api.so" \
     "$ASSETS_DIR/kws-model.tar.bz2" \
+    "$ASSETS_DIR/musegadget.tar.gz" \
     "$WEB_DIR/biscuit-q-web.py" \
     "$WEB_DIR/biscuit-q-web.initd" \
     "$PINLOCK_DIR/biscuit-pinlock.py" \
@@ -168,8 +169,10 @@ step_provision_standalone() {
   sshpass -p "$DOT_PASS" ssh $SSH_OPTS "${DOT_USER}@${DOT_IP}" "sh -s" <<EOF
 set -eu
 echo "$DOT_PASS" | sudo -S true 2>/dev/null || true
-sudo mkdir -p /var/lib/dotdot/models /var/lib/dotdot/musegadget /etc/dotdot
+sudo mkdir -p /var/lib/dotdot/models /var/lib/dotdot/musegadget /var/lib/dotdot/pylibs /etc/dotdot
 sudo chmod 700 /var/lib/dotdot/musegadget
+sudo tar -xzf /tmp/musegadget.tar.gz -C /var/lib/dotdot/pylibs/
+sudo apk add --no-cache py3-cryptography py3-websockets >/dev/null 2>&1 || true
 
 sudo install -m 755 /tmp/dotdot-aarch64 /var/lib/dotdot/dotdot
 sudo install -m 755 /tmp/libsherpa-onnx-c-api.so /usr/local/lib/libsherpa-onnx-c-api.so
@@ -233,7 +236,7 @@ if [ "$HAS_MUSE" = "1" ]; then
 fi
 
 rm -f /tmp/dotdot-aarch64 /tmp/dotdot-bridge.initd /tmp/dotdot-satellite.initd \
-      /tmp/libsherpa-onnx-c-api.so /tmp/kws-model.tar.bz2 \
+      /tmp/libsherpa-onnx-c-api.so /tmp/kws-model.tar.bz2 /tmp/musegadget.tar.gz \
       /tmp/biscuit-q-web.py /tmp/biscuit-q-web.initd \
       /tmp/biscuit-pinlock.py /tmp/biscuit-pinlock.initd \
       /tmp/biscuit-ip-announce.sh /tmp/identity.json /tmp/pairing.json /tmp/sdk_token
