@@ -165,8 +165,8 @@ step_provision_standalone() {
   fi
 
   echo "[3/4] Installing Standalone Bridge (127.0.0.1:8765), Satellite, AEC & Web GUI (:8090)..."
-  sshpass -p "$DOT_PASS" ssh $SSH_OPTS "${DOT_USER}@${DOT_IP}" "bash -s" <<EOF
-set -euo pipefail
+  sshpass -p "$DOT_PASS" ssh $SSH_OPTS "${DOT_USER}@${DOT_IP}" "sh -s" <<EOF
+set -eu
 echo "$DOT_PASS" | sudo -S true 2>/dev/null || true
 sudo mkdir -p /var/lib/dotdot/models /var/lib/dotdot/musegadget /etc/dotdot
 sudo chmod 700 /var/lib/dotdot/musegadget
