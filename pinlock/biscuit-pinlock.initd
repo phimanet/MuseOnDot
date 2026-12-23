@@ -11,5 +11,5 @@ error_log="/tmp/biscuit-pinlock.log"
 
 depend() {
     need localmount
-    after biscuit-audio biscuit-pipewire dotdot-satellite
+    after biscuit-audio biscuit-pipewire
 }
