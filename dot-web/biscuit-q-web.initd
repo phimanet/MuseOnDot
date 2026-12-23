@@ -11,5 +11,5 @@ error_log="/tmp/biscuit-q-web.log"
 
 depend() {
     need localmount
-    after biscuit-audio biscuit-pipewire dotdot-satellite
+    after networking wpa_supplicant
 }
