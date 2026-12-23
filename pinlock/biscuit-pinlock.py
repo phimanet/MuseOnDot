@@ -240,13 +240,26 @@ def perform_handoff_reset() -> None:
         check=False,
     )
 
-    # 2. Wipe dotdot secret token and scrub bridge_url in config.local.toml
-    _rm_path(Path("/var/lib/dotdot/.env"))
+    # 2. Wipe personal Muse tokens & scrub config (preserve loopback relay in Standalone Mode)
+    _clear_dir_contents(Path("/var/lib/dotdot/musegadget"))
+    standalone_mode = Path("/var/lib/dotdot/bridge.toml").is_file()
+    if standalone_mode:
+        import secrets
+        env_path = Path("/var/lib/dotdot/.env")
+        try:
+            fd = os.open(str(env_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(f"DOTDOT_TOKEN={secrets.token_hex(32)}\n")
+        except OSError as exc:
+            log(f"standalone .env regen warning: {exc}")
+    else:
+        _rm_path(Path("/var/lib/dotdot/.env"))
     cfg_path = Path("/var/lib/dotdot/config.local.toml")
     if cfg_path.is_file():
         try:
             raw = cfg_path.read_text(encoding="utf-8")
-            raw = re.sub(r'(?m)^bridge_url\s*=\s*"[^"]*"', 'bridge_url = ""', raw)
+            new_url = 'bridge_url = "ws://127.0.0.1:8765/ws"' if standalone_mode else 'bridge_url = ""'
+            raw = re.sub(r'(?m)^bridge_url\s*=\s*"[^"]*"', new_url, raw)
             raw = re.sub(r'(?m)^device_id\s*=\s*"[^"]*"', 'device_id = "echo-dot-1"', raw)
             raw = re.sub(r'(?m)^wake_word_phrase\s*=\s*"[^"]*"', 'wake_word_phrase = "hello muse, hey muse"', raw)
             cfg_path.write_text(raw, encoding="utf-8")
